@@ -243,8 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
     map_group.add_argument(
         "--max-depth",
         type=int,
-        default=4,
-        help="Maximum neighbor crawl hop depth from seed (default: 4)",
+        default=None,
+        help="Maximum neighbor crawl hop depth from seed (default: unlimited)",
     )
     map_group.add_argument(
         "--max-devices",
@@ -401,7 +401,7 @@ def _render_map_format(topo, fmt: str) -> str:  # type: ignore[no-untyped-def]
 
 
 def _run_map(args: argparse.Namespace) -> int:
-    if args.max_depth < 0:
+    if args.max_depth is not None and args.max_depth < 0:
         print("Configuration error: --max-depth must be >= 0", file=sys.stderr)
         return 2
     if args.max_devices < 1:

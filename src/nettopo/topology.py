@@ -1017,7 +1017,7 @@ def crawl_topology(
     client_factory: ClientFactory | None = None,
     extra_seeds: Sequence[str] = (),
     target_macs: Sequence[tuple[str, str | None]] = (),
-    max_depth: int = 4,
+    max_depth: int | None = None,
     max_devices: int = 100,
     workers: int = 4,
     probe_arp: bool = False,
@@ -1178,7 +1178,11 @@ def crawl_topology(
             _enqueue_neighbors(added, next_frontier)
 
     depth = 0
-    while frontier and depth <= max_depth and len(crawled) < max_devices:
+    while (
+        frontier
+        and (max_depth is None or depth <= max_depth)
+        and len(crawled) < max_devices
+    ):
         remaining_slots = max_devices - len(crawled)
         batch = frontier[:remaining_slots]
         next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = []

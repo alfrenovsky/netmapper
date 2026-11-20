@@ -344,8 +344,10 @@ def test_cli_map_formats_per_device_and_validation(
     assert main(["map"]) == 2
     assert "Configuration error" in capsys.readouterr().err
 
-    # Invalid --max-devices -> exit 2
+    # Invalid --max-devices or negative --max-depth -> exit 2
     assert main(["map", "--host", "rtr.example.com", "--community", "pub", "--max-devices", "0"]) == 2
+    assert "Configuration error" in capsys.readouterr().err
+    assert main(["map", "--host", "rtr.example.com", "--community", "pub", "--max-depth", "-1"]) == 2
     assert "Configuration error" in capsys.readouterr().err
 
     # --format all + --save-per-device writes 6 topology files (including svg/pdf) + devices/*.json

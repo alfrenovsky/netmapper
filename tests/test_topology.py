@@ -973,3 +973,56 @@ def test_resolve_neighbor_interfaces_normalizes_unifi_and_bridge_lldp_ports() ->
     assert resolved[0].local_port_name == "0/26"
     assert resolved[1].local_if_index == 15
     assert resolved[1].local_port_name == "sfp-sfpplus3"
+
+
+def test_crawl_unlimited_depth_default_and_explicit_cap() -> None:
+    # Linear 6-hop chain (depth 0..5) should crawl completely by default, and cap at --max-depth 2
+    devices_by_host: dict[str, dict[str, object]] = {}
+    for hop in range(6):
+        ip = f"10.0.0.{hop + 1}"
+        mac = f"aa:00:00:00:00:0{hop + 1}"
+        walks: dict[str, list[SnmpVarBind]] = {
+            OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "port1")],
+            OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+        }
+        if hop < 5:
+            next_ip = f"10.0.0.{hop + 2}"
+            next_mac = f"aa:00:00:00:00:0{hop + 2}"
+            walks[OID_MTXR_NEIGHBOR_IP] = [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", next_ip)
+            ]
+            walks[OID_MTXR_NEIGHBOR_MAC] = [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(next_mac))
+            ]
+            walks[OID_MTXR_NEIGHBOR_IDENTITY] = [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", f"SW-{hop + 2}")
+            ]
+            walks[OID_MTXR_NEIGHBOR_IFINDEX] = [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "1")
+            ]
+        devices_by_host[ip] = {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", f"SW-{hop + 1}"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(mac)
+                ),
+            },
+            "walks": walks,
+        }
+
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo_unlimited = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+    )
+    assert len(topo_unlimited.devices) == 6
+    assert topo_unlimited.devices[-1].depth == 5
+
+    topo_capped = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        max_depth=2,
+    )
+    assert [d.device_id for d in topo_capped.devices] == ["SW-1", "SW-2", "SW-3"]

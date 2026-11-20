@@ -35,13 +35,13 @@ elif ! docker image inspect nettopo:local >/dev/null 2>&1; then
     docker compose build
 fi
 
-run_args=(run --rm)
+run_args=(run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp)
 if [ ! -t 1 ]; then
     run_args+=(-T)
 fi
 
 if [ "$do_test" -eq 1 ]; then
-    exec docker compose "${run_args[@]}" --entrypoint pytest nettopo -v "$@"
+    exec docker compose "${run_args[@]}" --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cache -v "$@"
 fi
 
 if [ $# -eq 0 ]; then

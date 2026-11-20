@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    NETTOPO_DATA_DIR=/app/data \
     PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
@@ -28,8 +29,11 @@ COPY tests/ ./tests/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync
 
-RUN groupadd -r nettopo \
-    && useradd -r -g nettopo -m nettopo \
+ARG UID=1000
+ARG GID=1000
+
+RUN groupadd -g "${GID}" nettopo \
+    && useradd -u "${UID}" -g "${GID}" -m nettopo \
     && mkdir -p /app/data \
     && chown -R nettopo:nettopo /app
 

@@ -25,8 +25,13 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **L3 ARP / Neighbor Cache**: Queries `IP-MIB::ipNetToPhysicalPhysAddress` (IPv4 & IPv6) with fallback to `ipNetToMediaPhysAddress` (IPv4) to enrich L2 MACs with IPs and discover neighbor MACs on routed interfaces.
 - **Correlation Modes (`--source`)**: `auto` (L2 FDB where present + ARP on interfaces without L2 FDB), `bridge`, `arp`, and `all`.
 
-### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/cli.py`)
+### Multi-Switch Topology Mapping (`src/nettopo/topology.py`, `src/nettopo/map_formatters.py`)
+- **Concurrent Neighbor Crawler**: Starts from `NETTOPO_HOST` (plus `--seed`), polls `LLDP-MIB`, `CISCO-CDP-MIB`, and `MIKROTIK-MIB::mtxrNeighborTable` (plus optional `--probe-arp` sweep) via `ThreadPoolExecutor`, deduplicates multi-homed devices by MAC/IP, and globally enriches L2-only switches with ARP IPs.
+- **Link Inference**: Infers physical point-to-point links via LLDP/CDP and FDB direct-hop analysis (`_is_strictly_between` removes transitive shortcuts when an inline switch sits between two endpoints), detects 3+ port shared unmanaged switch segments, and attributes unreachable neighbors to the most-specific downstream switch port.
+
+### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/map_formatters.py`, `src/nettopo/cli.py`)
 - Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `--data-dir`, `--no-save`, `-o/--output` (relative names resolve inside `/app/data`), and `--debug`. By default it dumps `<host>_macs.{txt,json,csv}` directly inside `/app/data` (`./data/nettopo`).
+- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,all}`, `--max-depth`, `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot}` (and optional `devices/<device>_macs.json`) inside `/app/data`.
 
 ---
 
@@ -51,17 +56,21 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │       ├── __init__.py        # Package version
 │       ├── config.py          # Environment, explicit --env-file, and CLI override loader
 │       ├── snmp.py            # net-snmp subprocess wrapper with 0600 temporary config
-│       ├── mibs.py            # OID constants and MIB parsers
+│       ├── mibs.py            # OID constants and MIB / neighbor parsers
 │       ├── discovery.py       # Auto-detect port-to-MAC discovery and ARP correlation
-│       ├── formatters.py      # Table, summary, JSON, and CSV formatters
-│       └── cli.py             # argparse CLI (`nettopo macs`)
+│       ├── topology.py        # Multi-device SNMP crawler and FDB link-inference engine
+│       ├── formatters.py      # Single-device table, summary, JSON, and CSV formatters
+│       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, and Graphviz DOT formatters
+│       └── cli.py             # argparse CLI (`nettopo macs`, `nettopo map`)
 ├── tests/                     # pytest unit test suite (executed inside the container)
 │   ├── __init__.py
 │   ├── test_config.py
 │   ├── test_snmp.py
 │   ├── test_mibs.py
 │   ├── test_discovery.py
-│   └── test_formatters.py
+│   ├── test_topology.py
+│   ├── test_formatters.py
+│   └── test_map_formatters.py
 └── data/
     └── nettopo/               # Git-ignored host bind mount mapped to /app/data
 ```
@@ -100,14 +109,20 @@ docker compose build
 ./nettopo.sh macs --source auto --debug
 docker compose run --rm nettopo macs
 
-# 4. Dump JSON or CSV directly inside /app/data (host ./data/nettopo/)
+# 4. Crawl connected switches and build the full topology map inside /app/data
+./nettopo.sh map
+./nettopo.sh map --format all --save-per-device --debug
+./nettopo.sh map --switches-only --probe-arp
+docker compose run --rm nettopo map --format all
+
+# 5. Dump single-device JSON or CSV directly inside /app/data (host ./data/nettopo/)
 ./nettopo.sh macs --format json
 ./nettopo.sh macs --format csv
 ./nettopo.sh macs --format json -o macs.json
 ./nettopo.sh macs --no-save
 docker compose run --rm nettopo macs --format json
 
-# 5. Run test suite inside the container
+# 6. Run test suite inside the container
 ./nettopo.sh --test
 docker compose run --rm --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cache -v
 ```

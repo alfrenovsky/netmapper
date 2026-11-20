@@ -14,9 +14,13 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
   - `BRIDGE-MIB` (`dot1dTpFdbPort`, `dot1dTpFdbStatus`)
   - Cisco per-VLAN fallback (`CISCO-VTP-MIB::vtpVlanState`, `community@vlan` for v2c / `vlan-<vlan>` context for v3)
   - `IP-MIB` / RFC 1213 neighbor cache (`ipNetToPhysicalPhysAddress` IPv4 & IPv6, fallback `ipNetToMediaPhysAddress` IPv4) to enrich L2 MACs with IPs and discover neighbor MACs on routed interfaces
+- **Multi-Switch Topology Mapping (`nettopo map`)**:
+  - Crawls neighboring switches concurrently via `LLDP-MIB`, `CISCO-CDP-MIB`, `MIKROTIK-MIB::mtxrNeighborTable`, and optional `--probe-arp` sweep.
+  - Infers direct port-to-port physical links via LLDP/CDP and FDB direct-hop analysis (eliminating transitive shortcuts across multi-hop SwOS/L2 chains and detecting shared unmanaged switch segments).
+  - Enriches L2-only switches globally with ARP IPs from upstream routers.
 - **SNMPv2c & SNMPv3 Support**: Full support for `noAuthNoPriv`, `authNoPriv`, and `authPriv` (MD5/SHA/SHA-224/SHA-256/SHA-384/SHA-512 and DES/AES/AES-128/AES-192/AES-256).
 - **Credential Safety**: Writes credentials to an ephemeral `0600` `snmp.conf` inside a `0700` temporary directory via `SNMPCONFPATH`, so community strings and passphrases never appear in process arguments or `ps`.
-- **Flexible Outputs**: Human-readable `table`, compact `--summary`, `json`, and `csv`, with natural port sorting (`ether2` before `ether10`, `Gi0/2` before `Gi0/10`).
+- **Flexible Outputs**: Human-readable `table`/ASCII topology tree, compact `--summary`, `json`, `csv`, `mermaid`, `dot`, and `--format all`, dumped directly inside `/app/data` (`./data/nettopo`).
 
 ---
 
@@ -135,6 +139,20 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 # Print to stdout without writing a file into /app/data
 ./nettopo.sh macs --no-save
 
+# Crawl neighbors and build a multi-switch topology map (table + ASCII tree)
+./nettopo.sh map
+
+# Dump table, JSON, Mermaid, and Graphviz DOT + per-device MAC JSON files
+./nettopo.sh map --format all --save-per-device --debug
+
+# Exclude APs or fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik switches
+./nettopo.sh map --switches-only
+./nettopo.sh map --probe-arp --max-depth 4 --workers 8
+
+# Dump a single map format (json | mermaid | dot) or custom output stem
+./nettopo.sh map --format mermaid
+./nettopo.sh map --format all -o campus
+
 # Rebuild the Docker image or run the containerized test suite
 ./nettopo.sh --build
 ./nettopo.sh --test
@@ -147,6 +165,7 @@ docker compose build
 docker compose run --rm nettopo macs
 docker compose run --rm nettopo macs --format json
 docker compose run --rm nettopo macs --format json -o macs.json
+docker compose run --rm nettopo map --format all --save-per-device
 docker compose run --rm --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cache -v
 ```
 
@@ -179,13 +198,17 @@ All container bind-mounted data is stored per service under **`./data/<service>`
 │       ├── config.py
 │       ├── discovery.py
 │       ├── formatters.py
+│       ├── map_formatters.py
 │       ├── mibs.py
-│       └── snmp.py
+│       ├── snmp.py
+│       └── topology.py
 └── tests/
     ├── __init__.py
     ├── test_config.py
     ├── test_discovery.py
     ├── test_formatters.py
+    ├── test_map_formatters.py
     ├── test_mibs.py
-    └── test_snmp.py
+    ├── test_snmp.py
+    └── test_topology.py
 ```

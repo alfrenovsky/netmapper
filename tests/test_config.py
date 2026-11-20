@@ -219,3 +219,29 @@ def test_with_overrides_and_secret_redaction_in_repr() -> None:
 
     with pytest.raises(ConfigError):
         cfg.with_overrides(port=0)
+
+
+def test_fallback_communities_parsed_deduped_and_redacted() -> None:
+    cfg = load_snmp_config(
+        env={
+            "NETTOPO_HOST": "router.example.com",
+            "NETTOPO_SNMP_VERSION": "2c",
+            "NETTOPO_SNMP_COMMUNITY": "public",
+            "NETTOPO_SNMP_FALLBACK_COMMUNITIES": " public , alt-comm, backup-comm , alt-comm ",
+        }
+    )
+    assert cfg.fallback_communities == ("alt-comm", "backup-comm")
+    rendered = repr(cfg)
+    assert "alt-comm" not in rendered
+    assert "backup-comm" not in rendered
+    assert "***" in rendered
+
+    overridden = load_snmp_config(
+        env={
+            "NETTOPO_HOST": "router.example.com",
+            "NETTOPO_SNMP_COMMUNITY": "public",
+            "NETTOPO_SNMP_FALLBACK_COMMUNITIES": "env-fallback",
+        },
+        overrides={"fallback_communities": ["cli-one", "cli-two"]},
+    )
+    assert overridden.fallback_communities == ("cli-one", "cli-two")

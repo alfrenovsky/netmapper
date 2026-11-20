@@ -97,6 +97,29 @@ def _normalize_optional_protocol(
     return upper
 
 
+def _parse_community_list(
+    raw: Any,
+    *,
+    exclude: str | None = None,
+) -> tuple[str, ...]:
+    """Normalize a comma-separated string or iterable of community strings."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        items = raw.split(",")
+    else:
+        items = list(raw)
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        cleaned = _clean_opt_str(str(item)) if item is not None else None
+        if not cleaned or cleaned == exclude or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        result.append(cleaned)
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class SnmpConfig:
     """Validated SNMP connection and transport configuration."""
@@ -105,6 +128,7 @@ class SnmpConfig:
     port: int = 161
     version: str = "2c"
     community: str | None = None
+    fallback_communities: tuple[str, ...] = ()
     v3_user: str | None = None
     v3_level: str = "authPriv"
     v3_auth_protocol: str | None = None
@@ -150,12 +174,16 @@ class SnmpConfig:
         object.__setattr__(self, "walk_mode", walk_mode)
 
         community = _clean_opt_str(self.community)
+        fallback_communities = _parse_community_list(
+            self.fallback_communities, exclude=community
+        )
         v3_user = _clean_opt_str(self.v3_user)
         v3_auth_pass = _clean_opt_str(self.v3_auth_pass)
         v3_priv_pass = _clean_opt_str(self.v3_priv_pass)
         v3_context = _clean_opt_str(self.v3_context)
 
         object.__setattr__(self, "community", community)
+        object.__setattr__(self, "fallback_communities", fallback_communities)
         object.__setattr__(self, "v3_user", v3_user)
         object.__setattr__(self, "v3_auth_pass", v3_auth_pass)
         object.__setattr__(self, "v3_priv_pass", v3_priv_pass)
@@ -211,10 +239,13 @@ class SnmpConfig:
         def _redact(val: str | None) -> str | None:
             return "***" if val is not None else None
 
+        redacted_fallbacks = tuple("***" for _ in self.fallback_communities)
         return (
             "SnmpConfig("
             f"host={self.host!r}, port={self.port!r}, version={self.version!r}, "
-            f"community={_redact(self.community)!r}, v3_user={self.v3_user!r}, "
+            f"community={_redact(self.community)!r}, "
+            f"fallback_communities={redacted_fallbacks!r}, "
+            f"v3_user={self.v3_user!r}, "
             f"v3_level={self.v3_level!r}, v3_auth_protocol={self.v3_auth_protocol!r}, "
             f"v3_auth_pass={_redact(self.v3_auth_pass)!r}, "
             f"v3_priv_protocol={self.v3_priv_protocol!r}, "
@@ -265,12 +296,20 @@ def load_snmp_config(
         raw = _clean_opt_str(merged_env.get(env_key))
         return _parse_float(raw, env_key) if raw is not None else default
 
+    def _pick_communities(override_key: str, env_key: str) -> tuple[str, ...]:
+        if override_key in ovr:
+            return _parse_community_list(ovr[override_key])
+        return _parse_community_list(merged_env.get(env_key))
+
     host = _pick_str("host", "NETTOPO_HOST") or ""
     return SnmpConfig(
         host=host,
         port=_pick_int("port", "NETTOPO_SNMP_PORT", 161),
         version=_pick_str("version", "NETTOPO_SNMP_VERSION", "2c") or "2c",
         community=_pick_str("community", "NETTOPO_SNMP_COMMUNITY"),
+        fallback_communities=_pick_communities(
+            "fallback_communities", "NETTOPO_SNMP_FALLBACK_COMMUNITIES"
+        ),
         v3_user=_pick_str("v3_user", "NETTOPO_SNMP_V3_USER"),
         v3_level=_pick_str("v3_level", "NETTOPO_SNMP_V3_LEVEL", "authPriv") or "authPriv",
         v3_auth_protocol=_pick_str("v3_auth_protocol", "NETTOPO_SNMP_V3_AUTH_PROTOCOL"),

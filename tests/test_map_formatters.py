@@ -165,17 +165,17 @@ def test_format_topology_mermaid_and_dot() -> None:
 
     mmd = format_topology_mermaid(topo)
     assert mmd.startswith("flowchart LR\n")
-    assert 'n0(["Router \'Core\' (10.0.0.1, 1 MACs)"])' in mmd
-    assert 'n1["SW-1 (10.0.0.2, 2 MACs)"]' in mmd
-    assert 'n2{{"AP-1 (10.0.0.3, 0 MACs)"}}' in mmd
-    assert 'u0[["unmanaged-1 (3 ports)"]]' in mmd
+    assert 'n0(["Router \'Core\'<br/>10.0.0.1<br/>(1 MACs)"])' in mmd
+    assert 'n1["SW-1<br/>10.0.0.2<br/>(2 MACs)"]' in mmd
+    assert 'n2{{"AP-1<br/>10.0.0.3<br/>(0 MACs)"}}' in mmd
+    assert 'u0[["unmanaged-1<br/>(3 ports)"]]' in mmd
     assert 'n0 ---|"ether9 <-> SFP1"| n1' in mmd
     assert "classDef router" in mmd
 
     dot = format_topology_dot(topo)
     assert dot.startswith("graph nettopo {\n")
-    assert 'n0 [label="Router \\"Core\\"\\n10.0.0.1 (1 MACs)", shape="octagon"' in dot
-    assert 'n2 [label="AP-1\\n10.0.0.3 (0 MACs)", shape="hexagon"' in dot
+    assert 'n0 [label="Router \\"Core\\"\\n10.0.0.1\\n(1 MACs)", shape="octagon"' in dot
+    assert 'n2 [label="AP-1\\n10.0.0.3\\n(0 MACs)", shape="hexagon"' in dot
     assert 'u0 [label="unmanaged-1\\n3 ports", shape="ellipse", style="filled,dashed"' in dot
     assert 'n0 -- n1 [label="ether9 <-> SFP1"];' in dot
     assert dot.rstrip().endswith("}")
@@ -366,8 +366,8 @@ def test_format_topology_vendor_model_and_pinned_macs(tmp_path: Path) -> None:
     assert payload["pinned_macs"][2]["attached_device_id"] is None
 
     mmd = format_topology_mermaid(topo)
-    assert 'n0(["MainRouter - MikroTik RB1100x4 (10.0.0.1, 0 MACs)"])' in mmd
-    assert 'm0(["Office-Printer (Toshiba e-STUDIO2822AM, 00:80:91:00:00:01, 10.0.2.20)"])' in mmd
+    assert 'n0(["MainRouter<br/>MikroTik RB1100x4<br/>10.0.0.1<br/>(0 MACs)"])' in mmd
+    assert 'm0(["Office-Printer<br/>Toshiba e-STUDIO2822AM<br/>00:80:91:00:00:01<br/>10.0.2.20"])' in mmd
     assert 'n1 -.-|"Port2_TOSHIBA"| m0' in mmd
     assert "classDef endpoint" in mmd
     assert "class m0 endpoint" in mmd
@@ -375,9 +375,9 @@ def test_format_topology_vendor_model_and_pinned_macs(tmp_path: Path) -> None:
     assert "m1" not in mmd
 
     dot = format_topology_dot(topo)
-    assert 'n0 [label="MainRouter\\nMikroTik RB1100x4\\n10.0.0.1 (0 MACs)"' in dot
+    assert 'n0 [label="MainRouter\\nMikroTik RB1100x4\\n10.0.0.1\\n(0 MACs)"' in dot
     assert 'peripheries=2, penwidth="2.2"' in dot
-    assert 'm0 [label="Office-Printer\\nToshiba e-STUDIO2822AM\\n00:80:91:00:00:01 | 10.0.2.20", shape="note"' in dot
+    assert 'm0 [label="Office-Printer\\nToshiba e-STUDIO2822AM\\n00:80:91:00:00:01\\n10.0.2.20", shape="note"' in dot
     assert 'n1 -- m0 [label="Port2_TOSHIBA", style="dashed"' in dot
     assert "m1" not in dot
 

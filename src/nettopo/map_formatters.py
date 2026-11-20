@@ -476,6 +476,30 @@ def format_topology_json(topo: TopologyMap) -> str:
     return json.dumps(payload, indent=2) + "\n"
 
 
+def _device_label_lines(dev: CrawledDevice) -> list[str]:
+    lines = [dev.device_id]
+    hw = format_vendor_model(dev.vendor, dev.model)
+    if hw:
+        lines.append(hw)
+    lines.append(dev.mgmt_ip)
+    lines.append(f"({_device_unique_macs(dev)} MACs)")
+    return lines
+
+
+def _pinned_mac_label_lines(pin: PinnedMac) -> list[str]:
+    lines = [pin.label or pin.mac]
+    hw = format_vendor_model(pin.vendor, pin.model)
+    if hw:
+        lines.append(hw)
+    if pin.label and pin.label != pin.mac:
+        lines.append(pin.mac)
+    if pin.ips:
+        lines.append(", ".join(pin.ips))
+    if pin.vlan is not None:
+        lines.append(f"VLAN {pin.vlan}")
+    return lines
+
+
 def format_topology_mermaid(topo: TopologyMap) -> str:
     """Render topology as a Mermaid flowchart LR diagram."""
     lines = ["flowchart LR"]
@@ -486,10 +510,8 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
         nid = f"n{idx}"
         node_ids[dev.device_id] = nid
         role_groups[dev.role].append(nid)
-        hw = format_vendor_model(dev.vendor, dev.model)
-        prefix_text = f"{dev.device_id} - {hw}" if hw else dev.device_id
-        label = _escape_mermaid_text(
-            f"{prefix_text} ({dev.mgmt_ip}, {_device_unique_macs(dev)} MACs)"
+        label = "<br/>".join(
+            _escape_mermaid_text(part) for part in _device_label_lines(dev)
         )
         if dev.role == "router":
             lines.append(f'    {nid}(["{label}"])')
@@ -502,18 +524,13 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
         uid = f"u{idx}"
         node_ids[seg.segment_id] = uid
         role_groups["unmanaged"].append(uid)
-        label = _escape_mermaid_text(
-            f"{seg.segment_id} ({len(seg.members)} ports)"
-        )
-        lines.append(f'    {uid}[["{label}"]]')
+        seg_title = _escape_mermaid_text(seg.segment_id)
+        seg_ports = _escape_mermaid_text(f"({len(seg.members)} ports)")
+        lines.append(f'    {uid}[["{seg_title}<br/>{seg_ports}"]]')
 
-    for lnk in topo.links:
-        src = node_ids.get(lnk.src_device_id)
-        dst = node_ids.get(lnk.dst_device_id)
-        if not src or not dst:
-            continue
-        edge_label = _escape_mermaid_text(f"{lnk.src_port} <-> {lnk.dst_port}")
-        lines.append(f'    {src} ---|"{edge_label}"| {dst}')
+    for src_id, src_port, dst_id, dst_port in _orient_links_from_seed(topo, set(node_ids)):
+        edge_label = _escape_mermaid_text(f"{src_port} <-> {dst_port}")
+        lines.append(f'    {node_ids[src_id]} ---|"{edge_label}"| {node_ids[dst_id]}')
 
     pin_idx = 0
     for pin in topo.pinned_macs:
@@ -525,19 +542,10 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
         mid = f"m{pin_idx}"
         pin_idx += 1
         role_groups["endpoint"].append(mid)
-        display_name = pin.label or pin.mac
-        hw = format_vendor_model(pin.vendor, pin.model)
-        details: list[str] = []
-        if hw:
-            details.append(hw)
-        if pin.label and pin.label != pin.mac:
-            details.append(pin.mac)
-        if pin.ips:
-            details.append(", ".join(pin.ips))
-        if pin.vlan is not None:
-            details.append(f"VLAN {pin.vlan}")
-        pin_text = f"{display_name} ({', '.join(details)})" if details else display_name
-        lines.append(f'    {mid}(["{_escape_mermaid_text(pin_text)}"])')
+        pin_label = "<br/>".join(
+            _escape_mermaid_text(part) for part in _pinned_mac_label_lines(pin)
+        )
+        lines.append(f'    {mid}(["{pin_label}"])')
         port_edge = _escape_mermaid_text(pin.attached_port or "-")
         lines.append(f'    {parent_nid} -.-|"{port_edge}"| {mid}')
 
@@ -648,13 +656,7 @@ def format_topology_dot(topo: TopologyMap) -> str:
         shape, fillcolor, bordercolor, fontcolor = style_by_role.get(
             dev.role, style_by_role["device"]
         )
-        label_parts = [_escape_dot_text(dev.device_id)]
-        hw = format_vendor_model(dev.vendor, dev.model)
-        if hw:
-            label_parts.append(_escape_dot_text(hw))
-        label_parts.append(
-            _escape_dot_text(f"{dev.mgmt_ip} ({_device_unique_macs(dev)} MACs)")
-        )
+        label_parts = [_escape_dot_text(part) for part in _device_label_lines(dev)]
         extra = (
             ', peripheries=2, penwidth="2.2"'
             if dev.device_id in matched_device_ids
@@ -688,19 +690,7 @@ def format_topology_dot(topo: TopologyMap) -> str:
             continue
         mid = f"m{pin_idx}"
         pin_idx += 1
-        dot_parts = [_escape_dot_text(pin.label or pin.mac)]
-        hw = format_vendor_model(pin.vendor, pin.model)
-        if hw:
-            dot_parts.append(_escape_dot_text(hw))
-        detail_items: list[str] = []
-        if pin.label and pin.label != pin.mac:
-            detail_items.append(pin.mac)
-        if pin.ips:
-            detail_items.append(", ".join(pin.ips))
-        if pin.vlan is not None:
-            detail_items.append(f"VLAN {pin.vlan}")
-        if detail_items:
-            dot_parts.append(_escape_dot_text(" | ".join(detail_items)))
+        dot_parts = [_escape_dot_text(part) for part in _pinned_mac_label_lines(pin)]
         lines.append(
             f'  {mid} [label="{"\\n".join(dot_parts)}", shape="note", style="filled", '
             'fillcolor="#7c3aed", color="#4c1d95", fontcolor="#ffffff"];'

@@ -1026,3 +1026,25 @@ def test_crawl_unlimited_depth_default_and_explicit_cap() -> None:
         max_depth=2,
     )
     assert [d.device_id for d in topo_capped.devices] == ["SW-1", "SW-2", "SW-3"]
+
+
+def test_classify_device_role_treats_unifi_u6_u7_as_ap_even_with_arp_only() -> None:
+    from nettopo.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+    from nettopo.topology import classify_device_role
+
+    u6_discovery = DiscoveryResult(
+        device=DeviceInfo(
+            host="10.1.0.71",
+            sys_name="AP-Aula-SS-Buffet",
+            sys_descr="U6-LR, 6.6.77, Linux 4.4.153",
+            sys_object_id=".1.3.6.1.4.1.4413",
+        ),
+        ports=(
+            PortMacs(
+                interface=InterfaceInfo(1, "eth0", "eth0", None, "up", None),
+                entries=(MacEntry("aa:bb:cc:dd:ee:ff", None, ("10.1.0.200",), "arp"),),
+            ),
+        ),
+        sources_used=("arp",),
+    )
+    assert classify_device_role(u6_discovery) == "ap"

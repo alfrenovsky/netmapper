@@ -61,7 +61,19 @@ _SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _LOCAL_IDENTITY_IF_TYPES = frozenset({6, 117, 135, 161, 209})
 _BRIDGE_SVI_IF_TYPES = frozenset({209})
 _SWITCH_KEYWORDS = ("swos", "crs", "css", "catalyst", "procurve", "switch")
-_AP_KEYWORDS = ("rbwap", "rb951", "rb952", "rb962", "hap", "cap", "uap", "access point")
+_AP_KEYWORDS = (
+    "rbwap",
+    "rb951",
+    "rb952",
+    "rb962",
+    "hap",
+    "cap",
+    "uap",
+    "u6-",
+    "u7-",
+    "unifi ap",
+    "access point",
+)
 _ROUTER_KEYWORDS = ("routeros", "rb1100", "ccr", "vyos", "frr", "cisco ios")
 
 

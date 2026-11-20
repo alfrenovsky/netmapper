@@ -22,7 +22,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
   - Enriches L2-only switches globally with ARP IPs from upstream routers.
 - **SNMPv2c & SNMPv3 Support**: Full support for `noAuthNoPriv`, `authNoPriv`, and `authPriv` (MD5/SHA/SHA-224/SHA-256/SHA-384/SHA-512 and DES/AES/AES-128/AES-192/AES-256).
 - **Credential Safety**: Writes credentials to an ephemeral `0600` `snmp.conf` inside a `0700` temporary directory via `SNMPCONFPATH`, so community strings and passphrases never appear in process arguments or `ps`.
-- **Flexible Outputs**: Human-readable `table`/ASCII topology tree, compact `--summary`, `json`, `csv`, `mermaid`, `dot`, Graphviz-compiled `svg`/`pdf`, and `--format all` (`txt`, `json`, `mmd`, `dot`, `svg`, and `pdf`), dumped directly inside `/app/data` (`./data/nettopo`).
+- **Flexible Outputs**: Human-readable `table`/ASCII topology tree, compact `--summary`, `json`, `csv`, `mermaid`, `dot`, interactive collapsible `html`, Graphviz-compiled `svg`/`pdf`, and `--format all` (`txt`, `json`, `mmd`, `dot`, `html`, `svg`, and `pdf`), dumped directly inside `/app/data` (`./data/nettopo`).
 
 ---
 
@@ -157,10 +157,10 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 # Crawl depth is unlimited by default; cap it explicitly if needed
 ./nettopo.sh map --max-depth 3
 
-# Dump a single map format (json | mermaid | dot | svg | pdf) or switch Graphviz layout (twopi | dot | circo | sfdp)
-./nettopo.sh map --format mermaid
+# Dump a single map format (json | mermaid | dot | html | svg | pdf) or switch Graphviz layout (dot | twopi | circo | sfdp)
+./nettopo.sh map --format html
 ./nettopo.sh map --format pdf
-./nettopo.sh map --format all --layout dot
+./nettopo.sh map --format all --layout twopi
 ./nettopo.sh map --format all -o campus
 
 # Rebuild the Docker image (only needed after Dockerfile or dependency changes) or run tests
@@ -208,6 +208,7 @@ All writable container output data is stored per service under **`./data/<servic
 │       ├── config.py
 │       ├── discovery.py
 │       ├── formatters.py
+│       ├── html_formatter.py
 │       ├── map_formatters.py
 │       ├── mibs.py
 │       ├── snmp.py

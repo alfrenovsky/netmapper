@@ -3,11 +3,109 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+import subprocess
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Literal
 
 from nettopo.discovery import natural_sort_key
 from nettopo.formatters import _render_grid, _single_line
 from nettopo.topology import CrawledDevice, TopologyMap
+
+SUPPORTED_GRAPHVIZ_FORMATS: frozenset[str] = frozenset({"svg", "pdf"})
+
+
+class GraphvizError(RuntimeError):
+    """Raised when Graphviz dot compilation fails."""
+
+
+def _decode_process_output(data: bytes | str | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace").strip()
+    return data.strip()
+
+
+def _run_dot(
+    extra_args: list[str],
+    *,
+    fmt: str,
+    timeout: float,
+    input_bytes: bytes | None = None,
+) -> bytes:
+    if fmt not in SUPPORTED_GRAPHVIZ_FORMATS:
+        raise ValueError(f"Unsupported Graphviz format: {fmt}")
+    cmd = ["dot", f"-T{fmt}", *extra_args]
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=input_bytes,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise GraphvizError(
+            "Graphviz 'dot' executable was not found in PATH"
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise GraphvizError(
+            f"Graphviz 'dot -T{fmt}' timed out after {timeout:g}s"
+        ) from exc
+
+    if proc.returncode != 0:
+        parts = [
+            text
+            for text in (
+                _decode_process_output(proc.stderr),
+                _decode_process_output(proc.stdout),
+            )
+            if text
+        ]
+        detail = "; ".join(parts) or "unknown error"
+        raise GraphvizError(
+            f"Graphviz 'dot -T{fmt}' failed (exit {proc.returncode}): {detail}"
+        )
+
+    if isinstance(proc.stdout, str):
+        return proc.stdout.encode("utf-8")
+    return proc.stdout or b""
+
+
+def compile_dot_file(
+    dot_path: Path,
+    output_path: Path,
+    fmt: Literal["svg", "pdf"],
+    *,
+    timeout: float = 30.0,
+) -> None:
+    """Compile a Graphviz DOT file into SVG or PDF via ``dot``."""
+    if fmt not in SUPPORTED_GRAPHVIZ_FORMATS:
+        raise ValueError(f"Unsupported Graphviz format: {fmt}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _run_dot(
+        [str(dot_path), "-o", str(output_path)],
+        fmt=fmt,
+        timeout=timeout,
+    )
+
+
+def compile_dot_bytes(
+    dot_source: str,
+    fmt: Literal["svg", "pdf"],
+    *,
+    timeout: float = 30.0,
+) -> bytes:
+    """Compile Graphviz DOT source into SVG or PDF bytes via ``dot``."""
+    if fmt not in SUPPORTED_GRAPHVIZ_FORMATS:
+        raise ValueError(f"Unsupported Graphviz format: {fmt}")
+    return _run_dot(
+        [],
+        fmt=fmt,
+        timeout=timeout,
+        input_bytes=dot_source.encode("utf-8"),
+    )
 
 
 def _device_unique_macs(dev: CrawledDevice) -> int:
@@ -339,43 +437,110 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _orient_links_from_seed(
+    topo: TopologyMap,
+    valid_nodes: set[str],
+) -> list[tuple[str, str, str, str]]:
+    """Orient undirected topology links BFS-outward from the seed device."""
+    roots: list[str] = []
+    seen_roots: set[str] = set()
+
+    def _add_root(candidate: str) -> None:
+        if candidate in valid_nodes and candidate not in seen_roots:
+            seen_roots.add(candidate)
+            roots.append(candidate)
+
+    _add_root(topo.seed_device_id)
+    for dev in topo.devices:
+        _add_root(dev.device_id)
+    for seg in topo.unmanaged_segments:
+        _add_root(seg.segment_id)
+
+    adj: dict[str, list[tuple[int, str, str, str]]] = defaultdict(list)
+    for link_idx, lnk in enumerate(topo.links):
+        if lnk.src_device_id not in valid_nodes or lnk.dst_device_id not in valid_nodes:
+            continue
+        adj[lnk.src_device_id].append(
+            (link_idx, lnk.dst_device_id, lnk.src_port, lnk.dst_port)
+        )
+        if lnk.src_device_id != lnk.dst_device_id:
+            adj[lnk.dst_device_id].append(
+                (link_idx, lnk.src_device_id, lnk.dst_port, lnk.src_port)
+            )
+
+    for node_id in adj:
+        adj[node_id].sort(
+            key=lambda item: (natural_sort_key(item[2]), item[1], item[0])
+        )
+
+    ordered: list[tuple[str, str, str, str]] = []
+    visited_nodes: set[str] = set()
+    emitted_links: set[int] = set()
+
+    for root in roots:
+        if root in visited_nodes:
+            continue
+        visited_nodes.add(root)
+        queue: deque[str] = deque([root])
+        while queue:
+            node = queue.popleft()
+            for link_idx, neighbor, local_port, remote_port in adj.get(node, ()):
+                if link_idx in emitted_links:
+                    continue
+                emitted_links.add(link_idx)
+                ordered.append((node, local_port, neighbor, remote_port))
+                if neighbor not in visited_nodes:
+                    visited_nodes.add(neighbor)
+                    queue.append(neighbor)
+
+    return ordered
+
+
 def format_topology_dot(topo: TopologyMap) -> str:
-    """Render topology as a Graphviz DOT undirected graph."""
-    shape_by_role = {
-        "router": "octagon",
-        "switch": "box",
-        "ap": "diamond",
-        "device": "box",
+    """Render topology as a styled, seed-oriented Graphviz DOT undirected graph."""
+    style_by_role = {
+        "router": ("octagon", "#1d4ed8", "#1e3a8a", "#ffffff"),
+        "switch": ("box", "#0f766e", "#134e4a", "#ffffff"),
+        "ap": ("hexagon", "#b45309", "#78350f", "#ffffff"),
+        "device": ("box", "#334155", "#0f172a", "#ffffff"),
     }
     lines = [
         "graph nettopo {",
         "  rankdir=LR;",
-        '  node [fontname="sans-serif"];',
-        '  edge [fontname="sans-serif"];',
+        '  pad="0.3";',
+        '  nodesep="0.45";',
+        '  ranksep="0.9";',
+        "  splines=true;",
+        '  node [fontname="sans-serif", fontsize=10, style="filled,rounded", margin="0.16,0.08"];',
+        '  edge [fontname="sans-serif", fontsize=9, color="#64748b", fontcolor="#334155"];',
     ]
     node_ids: dict[str, str] = {}
     for idx, dev in enumerate(topo.devices):
         nid = f"n{idx}"
         node_ids[dev.device_id] = nid
-        shape = shape_by_role.get(dev.role, "box")
-        label = _escape_dot_text(
-            f"{dev.device_id} ({dev.mgmt_ip}, {_device_unique_macs(dev)} MACs)"
+        shape, fillcolor, bordercolor, fontcolor = style_by_role.get(
+            dev.role, style_by_role["device"]
         )
-        lines.append(f'  {nid} [label="{label}", shape="{shape}"];')
+        title = _escape_dot_text(dev.device_id)
+        subtitle = _escape_dot_text(f"{dev.mgmt_ip} ({_device_unique_macs(dev)} MACs)")
+        lines.append(
+            f'  {nid} [label="{title}\\n{subtitle}", shape="{shape}", '
+            f'fillcolor="{fillcolor}", color="{bordercolor}", fontcolor="{fontcolor}"];'
+        )
 
     for idx, seg in enumerate(topo.unmanaged_segments):
         uid = f"u{idx}"
         node_ids[seg.segment_id] = uid
-        label = _escape_dot_text(f"{seg.segment_id} ({len(seg.members)} ports)")
-        lines.append(f'  {uid} [label="{label}", shape="ellipse", style="dashed"];')
+        title = _escape_dot_text(seg.segment_id)
+        subtitle = _escape_dot_text(f"{len(seg.members)} ports")
+        lines.append(
+            f'  {uid} [label="{title}\\n{subtitle}", shape="ellipse", '
+            'style="filled,dashed", fillcolor="#4b5563", color="#1f2937", fontcolor="#ffffff"];'
+        )
 
-    for lnk in topo.links:
-        src = node_ids.get(lnk.src_device_id)
-        dst = node_ids.get(lnk.dst_device_id)
-        if not src or not dst:
-            continue
-        edge_label = _escape_dot_text(f"{lnk.src_port} <-> {lnk.dst_port}")
-        lines.append(f'  {src} -- {dst} [label="{edge_label}"];')
+    for src_id, src_port, dst_id, dst_port in _orient_links_from_seed(topo, set(node_ids)):
+        edge_label = _escape_dot_text(f"{src_port} <-> {dst_port}")
+        lines.append(f'  {node_ids[src_id]} -- {node_ids[dst_id]} [label="{edge_label}"];')
 
     lines.append("}")
     return "\n".join(lines) + "\n"

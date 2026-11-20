@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from nettopo.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
 from nettopo.map_formatters import (
+    GraphvizError,
+    compile_dot_bytes,
+    compile_dot_file,
     format_topology_dot,
     format_topology_json,
     format_topology_mermaid,
@@ -165,7 +173,92 @@ def test_format_topology_mermaid_and_dot() -> None:
 
     dot = format_topology_dot(topo)
     assert dot.startswith("graph nettopo {\n")
-    assert 'n0 [label="Router \\"Core\\" (10.0.0.1, 1 MACs)", shape="octagon"];' in dot
-    assert 'u0 [label="unmanaged-1 (3 ports)", shape="ellipse", style="dashed"];' in dot
+    assert 'n0 [label="Router \\"Core\\"\\n10.0.0.1 (1 MACs)", shape="octagon"' in dot
+    assert 'n2 [label="AP-1\\n10.0.0.3 (0 MACs)", shape="hexagon"' in dot
+    assert 'u0 [label="unmanaged-1\\n3 ports", shape="ellipse", style="filled,dashed"' in dot
     assert 'n0 -- n1 [label="ether9 <-> SFP1"];' in dot
     assert dot.rstrip().endswith("}")
+
+
+def test_format_topology_dot_orients_edges_from_seed() -> None:
+    def _dev(name: str, role: str) -> CrawledDevice:
+        return CrawledDevice(
+            device_id=name,
+            mgmt_ip="10.0.0.1",
+            all_ips=("10.0.0.1",),
+            chassis_mac=None,
+            own_macs=frozenset(),
+            role=role,
+            discovery=DiscoveryResult(
+                device=DeviceInfo("10.0.0.1", name, "RouterOS", ".1"),
+                ports=(),
+                sources_used=(),
+            ),
+            neighbors=(),
+            depth=0,
+        )
+
+    topo = TopologyMap(
+        seed_host="10.0.0.1",
+        seed_device_id="Router",
+        devices=(_dev("Router", "router"), _dev("SW-1", "switch"), _dev("AP-1", "ap")),
+        # Provide links in reverse leaf->root order to confirm BFS parent->child orientation.
+        links=(
+            TopologyLink("AP-1", "ether1", "SW-1", "Port21", "lldp"),
+            TopologyLink("SW-1", "SFP1", "Router", "ether9", "fdb"),
+        ),
+        unmanaged_segments=(),
+        unreachable=(),
+    )
+    dot = format_topology_dot(topo)
+    assert 'n0 -- n1 [label="ether9 <-> SFP1"];' in dot
+    assert 'n1 -- n2 [label="Port21 <-> ether1"];' in dot
+    assert dot.index("n0 -- n1") < dot.index("n1 -- n2")
+
+
+def test_compile_dot_file_and_bytes_svg_pdf(tmp_path: Path) -> None:
+    dot_source = format_topology_dot(_sample_topology())
+    dot_path = tmp_path / "nettopo.dot"
+    svg_path = tmp_path / "out" / "nettopo.svg"
+    pdf_path = tmp_path / "out" / "nettopo.pdf"
+    dot_path.write_text(dot_source, encoding="utf-8")
+
+    compile_dot_file(dot_path, svg_path, "svg")
+    compile_dot_file(dot_path, pdf_path, "pdf")
+
+    svg_text = svg_path.read_text(encoding="utf-8")
+    assert "<svg" in svg_text
+    assert "</svg>" in svg_text
+    assert "10.0.0.2" in svg_text
+    assert pdf_path.read_bytes().startswith(b"%PDF-")
+
+    assert b"<svg" in compile_dot_bytes(dot_source, "svg")
+    assert compile_dot_bytes(dot_source, "pdf").startswith(b"%PDF-")
+
+
+def test_compile_dot_errors(tmp_path: Path) -> None:
+    bad_dot = tmp_path / "broken.dot"
+    bad_dot.write_text("not valid graphviz {{{", encoding="utf-8")
+
+    with pytest.raises(GraphvizError, match="failed"):
+        compile_dot_file(bad_dot, tmp_path / "broken.svg", "svg")
+
+    with pytest.raises(GraphvizError, match="failed"):
+        compile_dot_bytes("not valid graphviz {{{", "pdf")
+
+    with patch("nettopo.map_formatters.subprocess.run", side_effect=FileNotFoundError):
+        with pytest.raises(GraphvizError, match="not found"):
+            compile_dot_bytes("graph g { a -- b; }", "svg")
+
+    with patch(
+        "nettopo.map_formatters.subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd=["dot"], timeout=1.5),
+    ):
+        with pytest.raises(GraphvizError, match="timed out"):
+            compile_dot_file(bad_dot, tmp_path / "t.pdf", "pdf", timeout=1.5)
+
+    with pytest.raises(ValueError, match="Unsupported Graphviz format"):
+        compile_dot_file(bad_dot, tmp_path / "x.png", "png")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="Unsupported Graphviz format"):
+        compile_dot_bytes("graph g {}", "png")  # type: ignore[arg-type]

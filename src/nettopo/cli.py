@@ -21,6 +21,7 @@ from nettopo.map_formatters import (
     compile_dot_bytes,
     compile_dot_file,
     format_topology_dot,
+    format_topology_html,
     format_topology_json,
     format_topology_mermaid,
     format_topology_table,
@@ -30,13 +31,14 @@ from nettopo.topology import crawl_topology, parse_mac_spec
 
 DEFAULT_DATA_DIR = "/app/data"
 _MACS_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
-_MAP_TEXT_FORMATS = ("table", "json", "mermaid", "dot")
+_MAP_TEXT_FORMATS = ("table", "json", "mermaid", "dot", "html")
 _MAP_COMPILED_FORMATS: tuple[Literal["svg", "pdf"], ...] = ("svg", "pdf")
 _MAP_EXTENSIONS = {
     "table": "txt",
     "json": "json",
     "mermaid": "mmd",
     "dot": "dot",
+    "html": "html",
     "svg": "svg",
     "pdf": "pdf",
 }
@@ -238,9 +240,9 @@ def build_parser() -> argparse.ArgumentParser:
     map_group = map_cmd.add_argument_group("Topology discovery and output options")
     map_group.add_argument(
         "--format",
-        choices=["table", "json", "mermaid", "dot", "svg", "pdf", "all"],
+        choices=["table", "json", "mermaid", "dot", "html", "svg", "pdf", "all"],
         default="table",
-        help="Output format (default: table; 'all' writes txt, json, mmd, dot, svg, and pdf)",
+        help="Output format (default: table; 'all' writes txt, json, mmd, dot, html, svg, and pdf)",
     )
     map_group.add_argument(
         "--layout",
@@ -405,6 +407,8 @@ def _render_map_format(topo, fmt: str, *, dot_layout: str = DEFAULT_DOT_LAYOUT) 
         return format_topology_mermaid(topo)
     if fmt == "dot":
         return format_topology_dot(topo, layout=dot_layout)
+    if fmt == "html":
+        return format_topology_html(topo)
     return format_topology_table(topo)
 
 
@@ -525,7 +529,7 @@ def _run_map(args: argparse.Namespace) -> int:
             else None
         )
     else:
-        stdout_payload = _render_map_format(topo, args.format, dot_layout=args.layout)
+        rendered_text = _render_map_format(topo, args.format, dot_layout=args.layout)
         target_path = resolve_output_path(
             args.output,
             data_dir=data_dir,
@@ -537,10 +541,15 @@ def _run_map(args: argparse.Namespace) -> int:
         )
         if target_path is not None:
             try:
-                _write_output_file(target_path, stdout_payload)
+                _write_output_file(target_path, rendered_text)
             except OSError as exc:
                 print(f"Output write error: {exc}", file=sys.stderr)
                 return 1
+        stdout_payload = (
+            None
+            if args.format == "html" and target_path is not None
+            else rendered_text
+        )
 
     if args.save_per_device:
         devices_dir = data_dir / "devices"

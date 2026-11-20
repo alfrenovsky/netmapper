@@ -369,8 +369,9 @@ def test_cli_map_formats_per_device_and_validation(
     assert rc == 0
     captured = capsys.readouterr()
     assert "Topology Tree" in captured.out
-    for ext in ("txt", "json", "mmd", "dot", "svg", "pdf"):
+    for ext in ("txt", "json", "mmd", "dot", "html", "svg", "pdf"):
         assert (data_dir / f"rtr.example.com_topology.{ext}").is_file()
+    assert "<!DOCTYPE html>" in (data_dir / "rtr.example.com_topology.html").read_text(encoding="utf-8")
     assert "<svg" in (data_dir / "rtr.example.com_topology.svg").read_text(encoding="utf-8")
     assert (data_dir / "rtr.example.com_topology.pdf").read_bytes().startswith(b"%PDF-")
     assert f"Saved output to {data_dir / 'rtr.example.com_topology.svg'}" in captured.err
@@ -394,7 +395,7 @@ def test_cli_map_formats_per_device_and_validation(
         )
     assert rc_stem == 0
     assert capsys.readouterr().out == ""
-    for ext in ("txt", "json", "mmd", "dot", "svg", "pdf"):
+    for ext in ("txt", "json", "mmd", "dot", "html", "svg", "pdf"):
         assert (data_dir / f"campus.{ext}").is_file()
 
     with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
@@ -413,7 +414,7 @@ def test_cli_map_formats_per_device_and_validation(
         )
     assert rc_pdf_suffix == 0
     assert capsys.readouterr().out == ""
-    for ext in ("txt", "json", "mmd", "dot", "svg", "pdf"):
+    for ext in ("txt", "json", "mmd", "dot", "html", "svg", "pdf"):
         assert (data_dir / "sub" / f"campus.{ext}").is_file()
 
     # Standalone --format svg saves file with empty stdout; --no-save prints SVG to stdout
@@ -618,3 +619,40 @@ def test_cli_map_formats_per_device_and_validation(
         )
     assert rc_layout == 0
     assert 'layout="twopi";' in capsys.readouterr().out
+
+    # Standalone --format html saves file quietly; --no-save writes HTML to stdout
+    html_dir = tmp_path / "map_html"
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_html = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "html",
+                "--data-dir",
+                str(html_dir),
+            ]
+        )
+    assert rc_html == 0
+    captured_html = capsys.readouterr()
+    assert captured_html.out == ""
+    assert "<!DOCTYPE html>" in (html_dir / "rtr.example.com_topology.html").read_text(encoding="utf-8")
+
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_html_ns = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "html",
+                "--no-save",
+            ]
+        )
+    assert rc_html_ns == 0
+    assert capsys.readouterr().out.startswith("<!DOCTYPE html>\n")

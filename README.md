@@ -157,9 +157,10 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 # Crawl depth is unlimited by default; cap it explicitly if needed
 ./nettopo.sh map --max-depth 3
 
-# Dump a single map format (json | mermaid | dot | svg | pdf) or custom output stem
+# Dump a single map format (json | mermaid | dot | svg | pdf) or switch Graphviz layout (twopi | dot | circo | sfdp)
 ./nettopo.sh map --format mermaid
 ./nettopo.sh map --format pdf
+./nettopo.sh map --format all --layout dot
 ./nettopo.sh map --format all -o campus
 
 # Rebuild the Docker image (only needed after Dockerfile or dependency changes) or run tests

@@ -31,7 +31,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/map_formatters.py`, `src/nettopo/cli.py`)
 - Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `--data-dir`, `--no-save`, `-o/--output` (relative names resolve inside `/app/data`), and `--debug`. By default it dumps `<host>_macs.{txt,json,csv}` directly inside `/app/data` (`./data/nettopo`).
-- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,svg,pdf,all}`, repeatable `--mac MAC[=LABEL]`, `--max-depth`, `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json`) inside `/app/data`.
+- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,svg,pdf,all}`, `--layout {twopi,dot,circo,sfdp}` (default `twopi` concentric radial centered on seed), repeatable `--mac MAC[=LABEL]`, `--max-depth` (default unlimited), `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json`) inside `/app/data`.
 
 ---
 

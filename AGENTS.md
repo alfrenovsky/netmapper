@@ -10,7 +10,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Containerized Execution**: All builds, runtime SNMP discovery, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python or host `net-snmp` tooling.
 - **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`) and Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`).
 - **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo`.
-- **Volumes & Environment**: Mounts `./data:/app/data` for exported outputs and loads optional `./project.env` (`required: false`) via `env_file`.
+- **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention) for exported outputs and loads optional `./project.env` (`required: false`) via `env_file`.
 
 ### SNMP Transport & Security (`src/nettopo/snmp.py`)
 - **Credentials Isolation**: Writes SNMPv2c/v3 credentials to an ephemeral `0o600` `snmp.conf` inside a `0o700` `TemporaryDirectory` passed via `SNMPCONFPATH` so secrets never appear in `argv` or `ps` output.
@@ -37,7 +37,9 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 ├── .dockerignore              # Excludes .git, *.env, data/, caches from Docker build context
 ├── .gitignore                 # Excludes *.env, data/, Python caches (preserves *.env.sample & build/)
 ├── AGENTS.md                  # Architecture, workflows, and agent contribution guidelines
+├── README.md                  # Setup, configuration, and usage documentation
 ├── docker-compose.yml         # Primary Compose service definition (loads project.env)
+├── nettopo.sh                 # Docker Compose launcher script (auto-build, -T on pipes, --test)
 ├── project.env                # Active target & SNMP credentials (git-ignored, never committed)
 ├── project.env.sample         # Committed environment template with generic placeholders
 ├── pyproject.toml             # uv / hatchling package metadata & pytest configuration
@@ -60,7 +62,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │   ├── test_mibs.py
 │   ├── test_discovery.py
 │   └── test_formatters.py
-└── data/                      # Git-ignored host bind mount mapped to /app/data
+└── data/
+    └── nettopo/               # Git-ignored host bind mount mapped to /app/data
 ```
 
 ---
@@ -86,19 +89,23 @@ Configuration uses **`project.env`** (never `.env`). Copy `project.env.sample` t
 # 1. Create local configuration (git-ignored)
 cp project.env.sample project.env
 
-# 2. Build container image
+# 2. Build container image (via launcher or directly)
+./nettopo.sh --build
 docker compose build
 
 # 3. Discover MAC addresses per port
+./nettopo.sh macs
+./nettopo.sh macs --summary
+./nettopo.sh macs --source auto --debug
 docker compose run --rm nettopo macs
-docker compose run --rm nettopo macs --summary
-docker compose run --rm nettopo macs --source auto --debug
 
-# 4. Export JSON or CSV into ./data/
-docker compose run --rm -T nettopo macs --format json > data/macs.json
-docker compose run --rm -T nettopo macs --format csv  > data/macs.csv
+# 4. Export JSON or CSV into ./data/nettopo/ (nettopo.sh adds -T automatically when piped)
+./nettopo.sh macs --format json > data/nettopo/macs.json
+./nettopo.sh macs --format csv  > data/nettopo/macs.csv
+docker compose run --rm -T nettopo macs --format json > data/nettopo/macs.json
 
 # 5. Run test suite inside the container
+./nettopo.sh --test
 docker compose run --rm --entrypoint pytest nettopo -v
 ```
 
@@ -109,6 +116,7 @@ docker compose run --rm --entrypoint pytest nettopo -v
 1. **Plan Mode First (Only Execute When Ordered)**: Always operate in planning mode first. Present a structured plan, design, or proposed changes for user review. Do NOT execute changes, edit files, or apply configuration modifications until explicitly confirmed or ordered by the user.
 2. **ALWAYS Make Atomic Commits**: Strictly **one feature or fix per commit**. Whenever a feature or fix is implemented and verified, commit it immediately rather than bundling multiple features or fixes into a single commit.
 3. **Docker Compose Only**: Everything (builds, execution, linting, and tests) MUST run inside Docker Compose containers using BuildKit cache mounts. Do NOT install project dependencies or run project tooling directly on the host.
-4. **Preserve Environment Flexibility & Secret Hygiene**: Do not hardcode credentials, tokens, hosts, or environment-specific settings. Use **`project.env`** with committed **`project.env.sample`** templates (never `.env`), and ensure `*.env` and `data/` remain excluded in both `.gitignore` and `.dockerignore`.
-5. **Linting & Code Integrity**: Preserve all comments, configuration templates, and licensing headers when modifying files. Verify changes inside the container before committing.
-6. **Keep Documentation in Sync**: Update this `AGENTS.md` as project architecture, configuration, and workflows are added or changed.
+4. **Per-Service Bind Mounts (`./data/<service>`)**: All container data bind mounts MUST live under `./data/<service>` (for example, `./data/nettopo:/app/data`), with `data/` excluded in both `.gitignore` and `.dockerignore`.
+5. **Preserve Environment Flexibility & Secret Hygiene**: Do not hardcode credentials, tokens, hosts, or environment-specific settings. Use **`project.env`** with committed **`project.env.sample`** templates (never `.env`), and ensure `*.env` and `data/` remain excluded in both `.gitignore` and `.dockerignore`.
+6. **Linting & Code Integrity**: Preserve all comments, configuration templates, and licensing headers when modifying files. Verify changes inside the container before committing.
+7. **Keep Documentation in Sync**: Update this `AGENTS.md` and `README.md` as project architecture, configuration, and workflows are added or changed.

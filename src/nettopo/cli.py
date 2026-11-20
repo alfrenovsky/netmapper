@@ -10,13 +10,22 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from nettopo import __version__
-from nettopo.config import ConfigError, load_snmp_config
+from nettopo.config import ConfigError, SnmpConfig, load_snmp_config
 from nettopo.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
 from nettopo.formatters import format_csv, format_json, format_table
+from nettopo.map_formatters import (
+    format_topology_dot,
+    format_topology_json,
+    format_topology_mermaid,
+    format_topology_table,
+)
 from nettopo.snmp import NetSnmpClient, SnmpError
+from nettopo.topology import crawl_topology
 
 DEFAULT_DATA_DIR = "/app/data"
-_FORMAT_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
+_MACS_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
+_MAP_EXTENSIONS = {"table": "txt", "json": "json", "mermaid": "mmd", "dot": "dot"}
+_MAP_FORMAT_ORDER = ("table", "json", "mermaid", "dot")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -32,6 +41,8 @@ def resolve_output_path(
     host: str,
     fmt: str,
     no_save: bool,
+    suffix: str = "macs",
+    extensions: dict[str, str] | None = None,
 ) -> Path | None:
     """Resolve destination path in data_dir for automatic or explicit dumps."""
     if output:
@@ -39,30 +50,38 @@ def resolve_output_path(
         return candidate if candidate.is_absolute() else data_dir / candidate
     if no_save:
         return None
-    ext = _FORMAT_EXTENSIONS[fmt]
+    ext_map = extensions or _MACS_EXTENSIONS
+    ext = ext_map[fmt]
     safe_host = _sanitize_filename_component(host)
-    return data_dir / f"{safe_host}_macs.{ext}"
+    return data_dir / f"{safe_host}_{suffix}.{ext}"
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the top-level CLI parser for nettopo."""
-    parser = argparse.ArgumentParser(
-        prog="nettopo",
-        description="SNMP network topology and per-port MAC address discovery CLI",
+def resolve_map_all_paths(
+    output: str | None,
+    *,
+    data_dir: Path,
+    host: str,
+    no_save: bool,
+) -> dict[str, Path]:
+    """Resolve destination paths for all topology formats."""
+    if no_save and not output:
+        return {}
+    if output:
+        candidate = Path(output)
+        base = candidate if candidate.is_absolute() else data_dir / candidate
+        if base.suffix.lower() in {".txt", ".json", ".mmd", ".dot"}:
+            base = base.with_suffix("")
+    else:
+        base = data_dir / f"{_sanitize_filename_component(host)}_topology"
+    return {
+        fmt: Path(f"{base}.{_MAP_EXTENSIONS[fmt]}") for fmt in _MAP_FORMAT_ORDER
+    }
+
+
+def _add_snmp_args(cmd_parser: argparse.ArgumentParser) -> None:
+    snmp_group = cmd_parser.add_argument_group(
+        "SNMP connection overrides (default: project.env / env)"
     )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"%(prog)s {__version__}",
-    )
-
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    macs = subparsers.add_parser(
-        "macs",
-        help="Discover MAC addresses per port on a router or switch via SNMP",
-    )
-
-    snmp_group = macs.add_argument_group("SNMP connection overrides (default: project.env / env)")
     snmp_group.add_argument("--host", help="Target hostname or IP (NETTOPO_HOST)")
     snmp_group.add_argument("--port", type=int, help="SNMP UDP port (NETTOPO_SNMP_PORT)")
     snmp_group.add_argument(
@@ -118,6 +137,48 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit KEY=VALUE env file path (container env from project.env is used by default)",
     )
 
+
+def _add_storage_and_debug_args(group: argparse._ArgumentGroup) -> None:
+    group.add_argument(
+        "--data-dir",
+        help="Output directory inside container (default: NETTOPO_DATA_DIR or /app/data)",
+    )
+    group.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Print to stdout without saving a file into the data directory",
+    )
+    group.add_argument(
+        "-o",
+        "--output",
+        help="Filename inside data-dir (e.g. macs.json) or absolute file path",
+    )
+    group.add_argument(
+        "--debug",
+        action="store_true",
+        help="Print MIB probe diagnostics to stderr (credentials are redacted)",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the top-level CLI parser for nettopo."""
+    parser = argparse.ArgumentParser(
+        prog="nettopo",
+        description="SNMP network topology and per-port MAC address discovery CLI",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    macs = subparsers.add_parser(
+        "macs",
+        help="Discover MAC addresses per port on a router or switch via SNMP",
+    )
+    _add_snmp_args(macs)
+
     disc_group = macs.add_argument_group("Discovery and output options")
     disc_group.add_argument(
         "--source",
@@ -150,30 +211,72 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include the device's own local/self MAC addresses",
     )
-    disc_group.add_argument(
-        "--data-dir",
-        help="Output directory inside container (default: NETTOPO_DATA_DIR or /app/data)",
+    _add_storage_and_debug_args(disc_group)
+
+    map_cmd = subparsers.add_parser(
+        "map",
+        help="Crawl neighbors and build a multi-switch network topology map",
     )
-    disc_group.add_argument(
-        "--no-save",
+    _add_snmp_args(map_cmd)
+
+    map_group = map_cmd.add_argument_group("Topology discovery and output options")
+    map_group.add_argument(
+        "--format",
+        choices=["table", "json", "mermaid", "dot", "all"],
+        default="table",
+        help="Output format (default: table; 'all' writes txt, json, mmd, and dot)",
+    )
+    map_group.add_argument(
+        "--max-depth",
+        type=int,
+        default=4,
+        help="Maximum neighbor crawl hop depth from seed (default: 4)",
+    )
+    map_group.add_argument(
+        "--max-devices",
+        type=int,
+        default=100,
+        help="Maximum SNMP devices to crawl (default: 100)",
+    )
+    map_group.add_argument(
+        "--workers",
+        type=int,
+        default=8,
+        help="Concurrent SNMP polling workers (default: 8)",
+    )
+    map_group.add_argument(
+        "--seed",
+        action="append",
+        dest="seeds",
+        default=[],
+        help="Additional seed IP/hostname to include in crawl (repeatable)",
+    )
+    map_group.add_argument(
+        "--probe-arp",
         action="store_true",
-        help="Print to stdout without saving a file into the data directory",
+        help="Fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik SNMP switches",
     )
-    disc_group.add_argument(
-        "-o",
-        "--output",
-        help="Filename inside data-dir (e.g. macs.json) or absolute file path",
-    )
-    disc_group.add_argument(
-        "--debug",
+    map_group.add_argument(
+        "--switches-only",
         action="store_true",
-        help="Print MIB probe diagnostics to stderr (credentials are redacted)",
+        help="Exclude wireless APs from the resulting topology map",
     )
+    map_group.add_argument(
+        "--include-self",
+        action="store_true",
+        help="Include each device's own local/self MAC addresses",
+    )
+    map_group.add_argument(
+        "--save-per-device",
+        action="store_true",
+        help="Also save individual per-device MAC JSON files under data-dir/devices/",
+    )
+    _add_storage_and_debug_args(map_group)
 
     return parser
 
 
-def _run_macs(args: argparse.Namespace) -> int:
+def _load_config_from_args(args: argparse.Namespace) -> SnmpConfig:
     overrides = {
         "host": args.host,
         "port": args.port,
@@ -191,8 +294,24 @@ def _run_macs(args: argparse.Namespace) -> int:
         "max_repetitions": args.max_repetitions,
         "walk_mode": args.walk_mode,
     }
+    return load_snmp_config(overrides=overrides, env_file=args.env_file)
+
+
+def _resolve_data_dir(args: argparse.Namespace) -> Path:
+    return Path(
+        args.data_dir or os.environ.get("NETTOPO_DATA_DIR") or DEFAULT_DATA_DIR
+    )
+
+
+def _write_output_file(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    print(f"Saved output to {path}", file=sys.stderr)
+
+
+def _run_macs(args: argparse.Namespace) -> int:
     try:
-        config = load_snmp_config(overrides=overrides, env_file=args.env_file)
+        config = _load_config_from_args(args)
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
@@ -221,27 +340,122 @@ def _run_macs(args: argparse.Namespace) -> int:
     else:
         rendered = format_table(result, summary=args.summary)
 
-    data_dir = Path(
-        args.data_dir or os.environ.get("NETTOPO_DATA_DIR") or DEFAULT_DATA_DIR
-    )
     target_path = resolve_output_path(
         args.output,
-        data_dir=data_dir,
+        data_dir=_resolve_data_dir(args),
         host=config.host,
         fmt=args.format,
         no_save=args.no_save,
+        suffix="macs",
+        extensions=_MACS_EXTENSIONS,
     )
     if target_path is not None:
         try:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_text(rendered, encoding="utf-8")
+            _write_output_file(target_path, rendered)
         except OSError as exc:
             print(f"Output write error: {exc}", file=sys.stderr)
             return 1
-        print(f"Saved output to {target_path}", file=sys.stderr)
 
     if not args.output:
         sys.stdout.write(rendered)
+
+    return 0
+
+
+def _render_map_format(topo, fmt: str) -> str:  # type: ignore[no-untyped-def]
+    if fmt == "json":
+        return format_topology_json(topo)
+    if fmt == "mermaid":
+        return format_topology_mermaid(topo)
+    if fmt == "dot":
+        return format_topology_dot(topo)
+    return format_topology_table(topo)
+
+
+def _run_map(args: argparse.Namespace) -> int:
+    if args.max_depth < 0:
+        print("Configuration error: --max-depth must be >= 0", file=sys.stderr)
+        return 2
+    if args.max_devices < 1:
+        print("Configuration error: --max-devices must be >= 1", file=sys.stderr)
+        return 2
+    if args.workers < 1:
+        print("Configuration error: --workers must be >= 1", file=sys.stderr)
+        return 2
+
+    try:
+        config = _load_config_from_args(args)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.debug:
+        print(f"[debug] config: {config!r}", file=sys.stderr)
+
+    try:
+        topo = crawl_topology(
+            config,
+            extra_seeds=args.seeds,
+            max_depth=args.max_depth,
+            max_devices=args.max_devices,
+            workers=args.workers,
+            probe_arp=args.probe_arp,
+            switches_only=args.switches_only,
+            include_self=args.include_self,
+            debug=args.debug,
+        )
+    except SnmpError as exc:
+        print(f"SNMP error: {exc}", file=sys.stderr)
+        return 1
+
+    data_dir = _resolve_data_dir(args)
+    if args.format == "all":
+        paths = resolve_map_all_paths(
+            args.output,
+            data_dir=data_dir,
+            host=config.host,
+            no_save=args.no_save,
+        )
+        for fmt, path in paths.items():
+            try:
+                _write_output_file(path, _render_map_format(topo, fmt))
+            except OSError as exc:
+                print(f"Output write error: {exc}", file=sys.stderr)
+                return 1
+        stdout_payload = format_topology_table(topo)
+    else:
+        stdout_payload = _render_map_format(topo, args.format)
+        target_path = resolve_output_path(
+            args.output,
+            data_dir=data_dir,
+            host=config.host,
+            fmt=args.format,
+            no_save=args.no_save,
+            suffix="topology",
+            extensions=_MAP_EXTENSIONS,
+        )
+        if target_path is not None:
+            try:
+                _write_output_file(target_path, stdout_payload)
+            except OSError as exc:
+                print(f"Output write error: {exc}", file=sys.stderr)
+                return 1
+
+    if args.save_per_device:
+        devices_dir = data_dir / "devices"
+        for dev in topo.devices:
+            dev_file = (
+                devices_dir
+                / f"{_sanitize_filename_component(dev.device_id)}_macs.json"
+            )
+            try:
+                _write_output_file(dev_file, format_json(dev.discovery))
+            except OSError as exc:
+                print(f"Output write error: {exc}", file=sys.stderr)
+                return 1
+
+    if not args.output:
+        sys.stdout.write(stdout_payload)
 
     return 0
 
@@ -252,6 +466,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "macs":
         return _run_macs(args)
+    if args.command == "map":
+        return _run_map(args)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

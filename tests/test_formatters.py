@@ -306,3 +306,108 @@ def test_cli_auto_dump_relative_output_no_save_and_ipv6_sanitization(
     assert len(files) == 1
     assert ":" not in files[0].name
     assert files[0].name == "2001_db8_1_macs.json"
+
+
+def test_cli_map_formats_per_device_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    from nettopo.topology import CrawledDevice, TopologyLink, TopologyMap
+
+    sample_res = _sample_result()
+    sample_topo = TopologyMap(
+        seed_host="rtr.example.com",
+        seed_device_id="core-rtr",
+        devices=(
+            CrawledDevice(
+                device_id="core-rtr",
+                mgmt_ip="rtr.example.com",
+                all_ips=("rtr.example.com",),
+                chassis_mac="00:0c:42:00:00:02",
+                own_macs=frozenset({"00:0c:42:00:00:02"}),
+                role="router",
+                discovery=sample_res,
+                neighbors=(),
+                depth=0,
+            ),
+        ),
+        links=(TopologyLink("core-rtr", "ether2", "sw1", "SFP1", "fdb"),),
+        unmanaged_segments=(),
+        unreachable=(),
+    )
+
+    # Missing host -> exit 2
+    monkeypatch.delenv("NETTOPO_HOST", raising=False)
+    monkeypatch.delenv("NETTOPO_SNMP_COMMUNITY", raising=False)
+    assert main(["map"]) == 2
+    assert "Configuration error" in capsys.readouterr().err
+
+    # Invalid --max-devices -> exit 2
+    assert main(["map", "--host", "rtr.example.com", "--community", "pub", "--max-devices", "0"]) == 2
+    assert "Configuration error" in capsys.readouterr().err
+
+    # --format all + --save-per-device writes 4 topology files + devices/*.json
+    data_dir = tmp_path / "mapdata"
+    monkeypatch.setenv("NETTOPO_DATA_DIR", str(data_dir))
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "all",
+                "--save-per-device",
+            ]
+        )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "Topology Tree" in captured.out
+    for ext in ("txt", "json", "mmd", "dot"):
+        assert (data_dir / f"rtr.example.com_topology.{ext}").is_file()
+    assert (data_dir / "devices" / "core-rtr_macs.json").is_file()
+
+    # Relative -o with --format all uses custom stem and suppresses stdout
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_stem = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "all",
+                "-o",
+                "campus",
+            ]
+        )
+    assert rc_stem == 0
+    assert capsys.readouterr().out == ""
+    for ext in ("txt", "json", "mmd", "dot"):
+        assert (data_dir / f"campus.{ext}").is_file()
+
+    # --no-save writes only stdout
+    no_save_dir = tmp_path / "map_nosave"
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_ns = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "mermaid",
+                "--data-dir",
+                str(no_save_dir),
+                "--no-save",
+            ]
+        )
+    assert rc_ns == 0
+    captured_ns = capsys.readouterr()
+    assert captured_ns.out.startswith("flowchart LR\n")
+    assert not no_save_dir.exists()

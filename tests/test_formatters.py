@@ -557,3 +557,42 @@ def test_cli_map_formats_per_device_and_validation(
     captured_ns = capsys.readouterr()
     assert captured_ns.out.startswith("flowchart LR\n")
     assert not no_save_dir.exists()
+
+    # Repeatable --mac forwards normalized (mac, label) pairs and rejects invalid MACs upfront
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo) as mock_crawl:
+        rc_mac = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--no-save",
+                "--mac",
+                "00:80:91:00:00:01=Toshiba",
+                "--mac",
+                "0080.9100.0001",
+            ]
+        )
+    assert rc_mac == 0
+    capsys.readouterr()
+    assert mock_crawl.call_args.kwargs["target_macs"] == [
+        ("00:80:91:00:00:01", "Toshiba"),
+        ("00:80:91:00:00:01", None),
+    ]
+
+    with patch("nettopo.cli.crawl_topology") as mock_bad_crawl:
+        rc_bad_mac = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--mac",
+                "bad-mac",
+            ]
+        )
+    assert rc_bad_mac == 2
+    assert "Configuration error" in capsys.readouterr().err
+    mock_bad_crawl.assert_not_called()

@@ -24,7 +24,7 @@ from nettopo.map_formatters import (
     format_topology_table,
 )
 from nettopo.snmp import NetSnmpClient, SnmpError
-from nettopo.topology import crawl_topology
+from nettopo.topology import crawl_topology, parse_mac_spec
 
 DEFAULT_DATA_DIR = "/app/data"
 _MACS_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
@@ -266,6 +266,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Additional seed IP/hostname to include in crawl (repeatable)",
     )
     map_group.add_argument(
+        "--mac",
+        action="append",
+        dest="target_macs",
+        default=[],
+        metavar="MAC[=LABEL]",
+        help="Pin a specific MAC address (with optional =Label) onto the topology map (repeatable)",
+    )
+    map_group.add_argument(
         "--probe-arp",
         action="store_true",
         help="Fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik SNMP switches",
@@ -408,6 +416,12 @@ def _run_map(args: argparse.Namespace) -> int:
         return 2
 
     try:
+        parsed_macs = [parse_mac_spec(spec) for spec in args.target_macs]
+    except ValueError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
         config = _load_config_from_args(args)
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
@@ -420,6 +434,7 @@ def _run_map(args: argparse.Namespace) -> int:
         topo = crawl_topology(
             config,
             extra_seeds=args.seeds,
+            target_macs=parsed_macs,
             max_depth=args.max_depth,
             max_devices=args.max_devices,
             workers=args.workers,

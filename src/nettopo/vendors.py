@@ -60,7 +60,7 @@ _DESCR_VENDOR_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("procurve", "hewlett-packard", "hpe"), "HPE"),
     (("laserjet", "hp "), "HP"),
     (("cisco",), "Cisco"),
-    (("ubiquiti", "unifi", "edgeos", "airmax"), "Ubiquiti"),
+    (("ubiquiti", "unifi", "usw-", "us-24", "us-48", "us-16", "us-8", "edgeos", "airmax"), "Ubiquiti"),
     (("tp-link", "omada"), "TP-Link"),
     (("juniper", "junos"), "Juniper"),
     (("arista",), "Arista"),

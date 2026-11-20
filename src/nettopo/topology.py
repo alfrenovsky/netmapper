@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -192,6 +193,28 @@ def classify_device_role(
     return "device"
 
 
+_SLOT_PORT_RE = re.compile(r"^Slot:\s*(\d+)\s+Port:\s*(\d+)\b", re.IGNORECASE)
+
+
+def _match_interface_by_port_label(
+    port_name: str,
+    by_name: dict[str, InterfaceInfo],
+) -> InterfaceInfo | None:
+    direct = by_name.get(port_name.lower())
+    if direct is not None:
+        return direct
+    m_slot = _SLOT_PORT_RE.match(port_name.strip())
+    if m_slot:
+        slot_iface = by_name.get(f"{m_slot.group(1)}/{m_slot.group(2)}")
+        if slot_iface is not None:
+            return slot_iface
+    if "/" in port_name:
+        tail = port_name.rsplit("/", 1)[-1].strip().lower()
+        if tail:
+            return by_name.get(tail)
+    return None
+
+
 def _resolve_neighbor_interfaces(
     neighbors: Sequence[NeighborEntry],
     interfaces: Sequence[InterfaceInfo],
@@ -210,7 +233,7 @@ def _resolve_neighbor_interfaces(
         if if_index is not None and port_name is None and if_index in by_idx:
             port_name = by_idx[if_index].name
         elif port_name is not None and if_index is None:
-            match = by_name.get(port_name.lower())
+            match = _match_interface_by_port_label(port_name, by_name)
             if match is not None:
                 if_index = match.if_index
                 port_name = match.name

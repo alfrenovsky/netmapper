@@ -953,3 +953,23 @@ def test_locate_pinned_macs_leaf_over_trunk_snmp_enrichment_matched_and_not_foun
     assert len(unm_pins) == 1
     assert unm_pins[0].attached_device_id == "unmanaged-1"
     assert unm_pins[0].attached_port == "-"
+
+
+def test_resolve_neighbor_interfaces_normalizes_unifi_and_bridge_lldp_ports() -> None:
+    from nettopo.discovery import InterfaceInfo
+    from nettopo.mibs import NeighborEntry
+    from nettopo.topology import _resolve_neighbor_interfaces
+
+    ifaces = [
+        InterfaceInfo(26, "0/26", "0/26", "SFP_ 2", "up", None),
+        InterfaceInfo(15, "sfp-sfpplus3", "sfp-sfpplus3", "SW Core", "up", None),
+    ]
+    nbrs = [
+        NeighborEntry(None, "Slot: 0 Port: 26 10G - Level", "10.1.0.2", None, "SW-FING-CORE", "SFP_ 2", None, "lldp"),
+        NeighborEntry(None, "Bridge/sfp-sfpplus3", "10.1.0.2", None, "SW-FING-CORE", "SFP28 32", None, "lldp"),
+    ]
+    resolved = _resolve_neighbor_interfaces(nbrs, ifaces)
+    assert resolved[0].local_if_index == 26
+    assert resolved[0].local_port_name == "0/26"
+    assert resolved[1].local_if_index == 15
+    assert resolved[1].local_port_name == "sfp-sfpplus3"

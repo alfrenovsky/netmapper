@@ -148,6 +148,13 @@ def test_pen_descr_and_model_extraction() -> None:
     v3, _ = resolve_device_vendor_model(macs=("02:00:00:00:00:01", "00:00:74:00:00:02"))
     assert v3 is not None and "ricoh" in v3.lower()
 
+    v_unifi, m_unifi = resolve_device_vendor_model(
+        sys_object_id=".1.3.6.1.4.1.4413",
+        sys_descr="USW-Pro-24, 7.6.11.17272, Linux 3.6.5",
+        macs=("f4:e2:c6:d0:88:5b",),
+    )
+    assert (v_unifi, m_unifi) == ("Ubiquiti", "USW-Pro-24")
+
     assert format_vendor_model("MikroTik", "RB1100x4") == "MikroTik RB1100x4"
     assert format_vendor_model("Ricoh", "Ricoh Aficio MP 2510") == "Ricoh Aficio MP 2510"
     assert format_vendor_model("Toshiba", None) == "Toshiba"

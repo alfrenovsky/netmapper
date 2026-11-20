@@ -290,6 +290,49 @@ def test_parse_lldp_neighbors() -> None:
         )
     ]
 
+    # TP-Link Omada omits lldpRemTimeMark in lldpRemManAddrIfSubtype and sends ASCII MAC in lldpRemChassisId
+    omada_entries = parse_lldp_neighbors(
+        loc_port_id_vbs=[SnmpVarBind(f"{OID_LLDP_LOC_PORT_ID}.4", "STRING", "Port4")],
+        loc_port_desc_vbs=[],
+        rem_chassis_subtype_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.725479400.4.1", "INTEGER", "4")
+        ],
+        rem_chassis_id_vbs=[
+            SnmpVarBind(
+                f"{OID_LLDP_REM_CHASSIS_ID}.725479400.4.1",
+                "Hex-STRING",
+                "32 34 3A 32 46 3A 44 30 3A 44 37 3A 45 33 3A 37 32",
+            )
+        ],
+        rem_port_id_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_PORT_ID}.725479400.4.1", "STRING", "Port4")
+        ],
+        rem_port_desc_vbs=[],
+        rem_sys_name_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.725479400.4.1", "STRING", "SW-DETI-II-6")
+        ],
+        rem_sys_desc_vbs=[],
+        rem_man_addr_vbs=[
+            SnmpVarBind(
+                f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.4.1.1.4.10.1.0.107",
+                "INTEGER",
+                "2",
+            )
+        ],
+    )
+    assert omada_entries == [
+        NeighborEntry(
+            local_if_index=None,
+            local_port_name="Port4",
+            remote_ip="10.1.0.107",
+            remote_mac="24:2f:d0:d7:e3:72",
+            remote_name="SW-DETI-II-6",
+            remote_port="Port4",
+            remote_platform=None,
+            protocol="lldp",
+        )
+    ]
+
 
 def test_parse_cdp_and_mikrotik_neighbors() -> None:
     cdp = parse_cdp_neighbors(

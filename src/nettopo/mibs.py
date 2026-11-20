@@ -423,6 +423,21 @@ def _parse_3int_str_map(
     return out
 
 
+def _decode_lldp_chassis_mac(raw_chassis: str) -> str | None:
+    """Decode an LLDP MAC chassis ID from 6-octet hex or ASCII-hex bytes."""
+    direct = normalize_mac(raw_chassis)
+    if direct is not None:
+        return direct
+    parts = [p for p in re.split(r"[\s:-]+", raw_chassis.strip()) if p]
+    if 12 <= len(parts) <= 17 and all(_HEX_PAIR_RE.match(p) for p in parts):
+        try:
+            decoded = bytes(int(p, 16) for p in parts).decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        return normalize_mac(decoded)
+    return None
+
+
 def parse_lldp_neighbors(
     loc_port_id_vbs: Sequence[SnmpVarBind],
     loc_port_desc_vbs: Sequence[SnmpVarBind],
@@ -459,17 +474,26 @@ def parse_lldp_neighbors(
     rem_sys_descs = _parse_3int_str_map(rem_sys_desc_vbs, OID_LLDP_REM_SYS_DESC)
 
     man_ips: dict[tuple[int, int, int], str] = {}
+    man_ips_by_port_rem: dict[tuple[int, int], str] = {}
     for vb in rem_man_addr_vbs:
         suffix = oid_suffix_ints(vb.oid, OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE)
-        if suffix is None or len(suffix) < 6:
+        if suffix is None or len(suffix) < 5:
             continue
-        key = (suffix[0], suffix[1], suffix[2])
-        addr_str = _decode_inet_address(suffix[3], suffix[4], suffix[5:])
-        if not addr_str or addr_str == "0.0.0.0":
-            continue
-        # Prefer IPv4 if both IPv4 and IPv6 management addresses are advertised
-        if key not in man_ips or ("." in addr_str and "." not in man_ips[key]):
-            man_ips[key] = addr_str
+        if len(suffix) >= 6:
+            addr_str = _decode_inet_address(suffix[3], suffix[4], suffix[5:])
+            if addr_str and addr_str != "0.0.0.0":
+                key = (suffix[0], suffix[1], suffix[2])
+                if key not in man_ips or ("." in addr_str and "." not in man_ips[key]):
+                    man_ips[key] = addr_str
+                continue
+        # Some agents (e.g. TP-Link Omada) omit lldpRemTimeMark from lldpRemManAddrTable
+        addr_str = _decode_inet_address(suffix[2], suffix[3], suffix[4:])
+        if addr_str and addr_str != "0.0.0.0":
+            port_rem = (suffix[0], suffix[1])
+            if port_rem not in man_ips_by_port_rem or (
+                "." in addr_str and "." not in man_ips_by_port_rem[port_rem]
+            ):
+                man_ips_by_port_rem[port_rem] = addr_str
 
     all_keys = sorted(
         set(chassis_subtypes)
@@ -482,17 +506,22 @@ def parse_lldp_neighbors(
     )
     entries: list[NeighborEntry] = []
     for key in all_keys:
-        _, local_port_num, _ = key
+        _, local_port_num, rem_idx = key
         raw_chassis = chassis_ids.get(key, "")
         remote_mac = (
-            normalize_mac(raw_chassis) if chassis_subtypes.get(key) == 4 else None
+            _decode_lldp_chassis_mac(raw_chassis)
+            if chassis_subtypes.get(key) == 4
+            else None
         )
         remote_port = rem_port_descs.get(key) or rem_port_ids.get(key) or None
+        remote_ip = man_ips.get(key) or man_ips_by_port_rem.get(
+            (local_port_num, rem_idx)
+        )
         entries.append(
             NeighborEntry(
                 local_if_index=None,
                 local_port_name=loc_ports.get(local_port_num),
-                remote_ip=man_ips.get(key),
+                remote_ip=remote_ip,
                 remote_mac=remote_mac,
                 remote_name=rem_sys_names.get(key) or None,
                 remote_port=remote_port,

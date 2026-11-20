@@ -8,12 +8,16 @@ import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Literal
 
 from nettopo import __version__
 from nettopo.config import ConfigError, SnmpConfig, load_snmp_config
 from nettopo.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
 from nettopo.formatters import format_csv, format_json, format_table
 from nettopo.map_formatters import (
+    GraphvizError,
+    compile_dot_bytes,
+    compile_dot_file,
     format_topology_dot,
     format_topology_json,
     format_topology_mermaid,
@@ -24,8 +28,18 @@ from nettopo.topology import crawl_topology
 
 DEFAULT_DATA_DIR = "/app/data"
 _MACS_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
-_MAP_EXTENSIONS = {"table": "txt", "json": "json", "mermaid": "mmd", "dot": "dot"}
-_MAP_FORMAT_ORDER = ("table", "json", "mermaid", "dot")
+_MAP_TEXT_FORMATS = ("table", "json", "mermaid", "dot")
+_MAP_COMPILED_FORMATS: tuple[Literal["svg", "pdf"], ...] = ("svg", "pdf")
+_MAP_EXTENSIONS = {
+    "table": "txt",
+    "json": "json",
+    "mermaid": "mmd",
+    "dot": "dot",
+    "svg": "svg",
+    "pdf": "pdf",
+}
+_MAP_FORMAT_ORDER = (*_MAP_TEXT_FORMATS, *_MAP_COMPILED_FORMATS)
+_MAP_KNOWN_SUFFIXES = frozenset(f".{ext}" for ext in _MAP_EXTENSIONS.values())
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -69,7 +83,7 @@ def resolve_map_all_paths(
     if output:
         candidate = Path(output)
         base = candidate if candidate.is_absolute() else data_dir / candidate
-        if base.suffix.lower() in {".txt", ".json", ".mmd", ".dot"}:
+        if base.suffix.lower() in _MAP_KNOWN_SUFFIXES:
             base = base.with_suffix("")
     else:
         base = data_dir / f"{_sanitize_filename_component(host)}_topology"
@@ -222,9 +236,9 @@ def build_parser() -> argparse.ArgumentParser:
     map_group = map_cmd.add_argument_group("Topology discovery and output options")
     map_group.add_argument(
         "--format",
-        choices=["table", "json", "mermaid", "dot", "all"],
+        choices=["table", "json", "mermaid", "dot", "svg", "pdf", "all"],
         default="table",
-        help="Output format (default: table; 'all' writes txt, json, mmd, and dot)",
+        help="Output format (default: table; 'all' writes txt, json, mmd, dot, svg, and pdf)",
     )
     map_group.add_argument(
         "--max-depth",
@@ -303,10 +317,14 @@ def _resolve_data_dir(args: argparse.Namespace) -> Path:
     )
 
 
-def _write_output_file(path: Path, content: str) -> None:
+def _write_output_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    path.write_bytes(content)
     print(f"Saved output to {path}", file=sys.stderr)
+
+
+def _write_output_file(path: Path, content: str) -> None:
+    _write_output_bytes(path, content.encode("utf-8"))
 
 
 def _run_macs(args: argparse.Namespace) -> int:
@@ -382,6 +400,12 @@ def _run_map(args: argparse.Namespace) -> int:
     if args.workers < 1:
         print("Configuration error: --workers must be >= 1", file=sys.stderr)
         return 2
+    if args.format == "pdf" and args.no_save and not args.output:
+        print(
+            "Configuration error: --format pdf cannot be used with --no-save without -o/--output",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         config = _load_config_from_args(args)
@@ -409,6 +433,7 @@ def _run_map(args: argparse.Namespace) -> int:
         return 1
 
     data_dir = _resolve_data_dir(args)
+    stdout_payload: str | None
     if args.format == "all":
         paths = resolve_map_all_paths(
             args.output,
@@ -416,13 +441,58 @@ def _run_map(args: argparse.Namespace) -> int:
             host=config.host,
             no_save=args.no_save,
         )
-        for fmt, path in paths.items():
+        for fmt in _MAP_TEXT_FORMATS:
+            path = paths.get(fmt)
+            if path is None:
+                continue
             try:
                 _write_output_file(path, _render_map_format(topo, fmt))
             except OSError as exc:
                 print(f"Output write error: {exc}", file=sys.stderr)
                 return 1
+        dot_path = paths.get("dot")
+        if dot_path is not None:
+            for compiled_fmt in _MAP_COMPILED_FORMATS:
+                out_path = paths.get(compiled_fmt)
+                if out_path is None:
+                    continue
+                try:
+                    compile_dot_file(dot_path, out_path, compiled_fmt)
+                except GraphvizError as exc:
+                    print(f"Graphviz error: {exc}", file=sys.stderr)
+                    return 1
+                except OSError as exc:
+                    print(f"Output write error: {exc}", file=sys.stderr)
+                    return 1
+                print(f"Saved output to {out_path}", file=sys.stderr)
         stdout_payload = format_topology_table(topo)
+    elif args.format in _MAP_COMPILED_FORMATS:
+        dot_source = format_topology_dot(topo)
+        target_path = resolve_output_path(
+            args.output,
+            data_dir=data_dir,
+            host=config.host,
+            fmt=args.format,
+            no_save=args.no_save,
+            suffix="topology",
+            extensions=_MAP_EXTENSIONS,
+        )
+        try:
+            rendered_bytes = compile_dot_bytes(dot_source, args.format)
+        except GraphvizError as exc:
+            print(f"Graphviz error: {exc}", file=sys.stderr)
+            return 1
+        if target_path is not None:
+            try:
+                _write_output_bytes(target_path, rendered_bytes)
+            except OSError as exc:
+                print(f"Output write error: {exc}", file=sys.stderr)
+                return 1
+        stdout_payload = (
+            rendered_bytes.decode("utf-8")
+            if args.format == "svg" and target_path is None
+            else None
+        )
     else:
         stdout_payload = _render_map_format(topo, args.format)
         target_path = resolve_output_path(
@@ -454,7 +524,7 @@ def _run_map(args: argparse.Namespace) -> int:
                 print(f"Output write error: {exc}", file=sys.stderr)
                 return 1
 
-    if not args.output:
+    if not args.output and stdout_payload is not None:
         sys.stdout.write(stdout_payload)
 
     return 0

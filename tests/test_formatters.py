@@ -13,6 +13,7 @@ import pytest
 from nettopo.cli import build_parser, main
 from nettopo.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
 from nettopo.formatters import format_csv, format_json, format_table
+from nettopo.map_formatters import GraphvizError
 from nettopo.snmp import SnmpTimeoutError
 
 
@@ -347,7 +348,7 @@ def test_cli_map_formats_per_device_and_validation(
     assert main(["map", "--host", "rtr.example.com", "--community", "pub", "--max-devices", "0"]) == 2
     assert "Configuration error" in capsys.readouterr().err
 
-    # --format all + --save-per-device writes 4 topology files + devices/*.json
+    # --format all + --save-per-device writes 6 topology files (including svg/pdf) + devices/*.json
     data_dir = tmp_path / "mapdata"
     monkeypatch.setenv("NETTOPO_DATA_DIR", str(data_dir))
     with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
@@ -366,11 +367,15 @@ def test_cli_map_formats_per_device_and_validation(
     assert rc == 0
     captured = capsys.readouterr()
     assert "Topology Tree" in captured.out
-    for ext in ("txt", "json", "mmd", "dot"):
+    for ext in ("txt", "json", "mmd", "dot", "svg", "pdf"):
         assert (data_dir / f"rtr.example.com_topology.{ext}").is_file()
+    assert "<svg" in (data_dir / "rtr.example.com_topology.svg").read_text(encoding="utf-8")
+    assert (data_dir / "rtr.example.com_topology.pdf").read_bytes().startswith(b"%PDF-")
+    assert f"Saved output to {data_dir / 'rtr.example.com_topology.svg'}" in captured.err
+    assert f"Saved output to {data_dir / 'rtr.example.com_topology.pdf'}" in captured.err
     assert (data_dir / "devices" / "core-rtr_macs.json").is_file()
 
-    # Relative -o with --format all uses custom stem and suppresses stdout
+    # Relative -o with --format all uses custom stem (stripping known suffixes) and suppresses stdout
     with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
         rc_stem = main(
             [
@@ -387,8 +392,149 @@ def test_cli_map_formats_per_device_and_validation(
         )
     assert rc_stem == 0
     assert capsys.readouterr().out == ""
-    for ext in ("txt", "json", "mmd", "dot"):
+    for ext in ("txt", "json", "mmd", "dot", "svg", "pdf"):
         assert (data_dir / f"campus.{ext}").is_file()
+
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_pdf_suffix = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "all",
+                "-o",
+                "sub/campus.pdf",
+            ]
+        )
+    assert rc_pdf_suffix == 0
+    assert capsys.readouterr().out == ""
+    for ext in ("txt", "json", "mmd", "dot", "svg", "pdf"):
+        assert (data_dir / "sub" / f"campus.{ext}").is_file()
+
+    # Standalone --format svg saves file with empty stdout; --no-save prints SVG to stdout
+    svg_dir = tmp_path / "map_svg"
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_svg = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "svg",
+                "--data-dir",
+                str(svg_dir),
+            ]
+        )
+    assert rc_svg == 0
+    captured_svg = capsys.readouterr()
+    assert captured_svg.out == ""
+    assert "<svg" in (svg_dir / "rtr.example.com_topology.svg").read_text(encoding="utf-8")
+    assert f"Saved output to {svg_dir / 'rtr.example.com_topology.svg'}" in captured_svg.err
+
+    svg_nosave_dir = tmp_path / "map_svg_nosave"
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_svg_ns = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "svg",
+                "--data-dir",
+                str(svg_nosave_dir),
+                "--no-save",
+            ]
+        )
+    assert rc_svg_ns == 0
+    assert "<svg" in capsys.readouterr().out
+    assert not svg_nosave_dir.exists()
+
+    # Standalone --format pdf saves valid PDF with empty stdout; --no-save without -o fails with 2
+    pdf_dir = tmp_path / "map_pdf"
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_pdf = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "pdf",
+                "--data-dir",
+                str(pdf_dir),
+            ]
+        )
+    assert rc_pdf == 0
+    captured_pdf = capsys.readouterr()
+    assert captured_pdf.out == ""
+    assert (pdf_dir / "rtr.example.com_topology.pdf").read_bytes().startswith(b"%PDF-")
+    assert f"Saved output to {pdf_dir / 'rtr.example.com_topology.pdf'}" in captured_pdf.err
+
+    assert (
+        main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "pdf",
+                "--no-save",
+            ]
+        )
+        == 2
+    )
+    assert "Configuration error" in capsys.readouterr().err
+
+    # Graphviz failure in --format all or standalone --format svg exits with 1
+    with (
+        patch("nettopo.cli.crawl_topology", return_value=sample_topo),
+        patch("nettopo.cli.compile_dot_file", side_effect=GraphvizError("dot failed")),
+    ):
+        rc_gv_all = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "all",
+                "--data-dir",
+                str(tmp_path / "gv_err_all"),
+            ]
+        )
+    assert rc_gv_all == 1
+    assert "Graphviz error: dot failed" in capsys.readouterr().err
+
+    with (
+        patch("nettopo.cli.crawl_topology", return_value=sample_topo),
+        patch("nettopo.cli.compile_dot_bytes", side_effect=GraphvizError("dot crashed")),
+    ):
+        rc_gv_single = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "svg",
+                "--data-dir",
+                str(tmp_path / "gv_err_svg"),
+            ]
+        )
+    assert rc_gv_single == 1
+    assert "Graphviz error: dot crashed" in capsys.readouterr().err
 
     # --no-save writes only stdout
     no_save_dir = tmp_path / "map_nosave"

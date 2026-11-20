@@ -174,18 +174,18 @@ def test_format_topology_mermaid_and_dot() -> None:
 
     dot = format_topology_dot(topo)
     assert dot.startswith("graph nettopo {\n")
-    assert 'layout="twopi";' in dot
-    assert 'root="n0";' in dot
-    assert 'overlap="false";' in dot
+    assert "rankdir=LR;" in dot
+    assert "layout=" not in dot
     assert 'n0 [label="Router \\"Core\\"\\n10.0.0.1\\n(1 MACs)", shape="octagon"' in dot
     assert 'n2 [label="AP-1\\n10.0.0.3\\n(0 MACs)", shape="hexagon"' in dot
     assert 'u0 [label="unmanaged-1\\n3 ports", shape="ellipse", style="filled,dashed"' in dot
     assert 'n0 -- n1 [label="ether9 <-> SFP1"];' in dot
     assert dot.rstrip().endswith("}")
 
-    dot_lr = format_topology_dot(topo, layout="dot")
-    assert "rankdir=LR;" in dot_lr
-    assert "layout=" not in dot_lr
+    dot_twopi = format_topology_dot(topo, layout="twopi")
+    assert 'layout="twopi";' in dot_twopi
+    assert 'root="n0";' in dot_twopi
+    assert 'overlap="false";' in dot_twopi
 
     with pytest.raises(ValueError, match="Unsupported Graphviz layout"):
         format_topology_dot(topo, layout="unknown")

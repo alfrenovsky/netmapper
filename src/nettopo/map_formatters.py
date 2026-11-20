@@ -14,8 +14,8 @@ from nettopo.topology import CrawledDevice, PinnedMac, TopologyMap
 from nettopo.vendors import format_vendor_model
 
 SUPPORTED_GRAPHVIZ_FORMATS: frozenset[str] = frozenset({"svg", "pdf"})
-SUPPORTED_DOT_LAYOUTS: tuple[str, ...] = ("twopi", "dot", "circo", "sfdp")
-DEFAULT_DOT_LAYOUT = "twopi"
+SUPPORTED_DOT_LAYOUTS: tuple[str, ...] = ("dot", "twopi", "circo", "sfdp")
+DEFAULT_DOT_LAYOUT = "dot"
 
 
 class GraphvizError(RuntimeError):

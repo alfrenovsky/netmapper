@@ -246,7 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--layout",
         choices=list(SUPPORTED_DOT_LAYOUTS),
         default=DEFAULT_DOT_LAYOUT,
-        help=f"Graphviz diagram layout engine for dot/svg/pdf/all (default: {DEFAULT_DOT_LAYOUT} concentric radial)",
+        help=f"Graphviz diagram layout engine for dot/svg/pdf/all (default: {DEFAULT_DOT_LAYOUT})",
     )
     map_group.add_argument(
         "--max-depth",

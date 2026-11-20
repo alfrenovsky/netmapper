@@ -23,6 +23,7 @@ OID_IF_NAME = ".1.3.6.1.2.1.31.1.1.1.1"
 OID_IF_ALIAS = ".1.3.6.1.2.1.31.1.1.1.18"
 
 # BRIDGE-MIB (RFC 4188)
+OID_DOT1D_BASE_BRIDGE_ADDRESS = ".1.3.6.1.2.1.17.1.1.0"
 OID_DOT1D_BASE_PORT_IFINDEX = ".1.3.6.1.2.1.17.1.4.1.2"
 OID_DOT1D_TP_FDB_PORT = ".1.3.6.1.2.1.17.4.3.1.2"
 OID_DOT1D_TP_FDB_STATUS = ".1.3.6.1.2.1.17.4.3.1.3"
@@ -42,6 +43,31 @@ OID_IP_NET_TO_MEDIA_PHYS = ".1.3.6.1.2.1.4.22.1.2"
 OID_IP_NET_TO_MEDIA_TYPE = ".1.3.6.1.2.1.4.22.1.4"
 OID_IP_NET_TO_PHYSICAL_PHYS = ".1.3.6.1.2.1.4.35.1.4"
 OID_IP_NET_TO_PHYSICAL_TYPE = ".1.3.6.1.2.1.4.35.1.6"
+
+# LLDP-MIB (IEEE 802.1AB)
+OID_LLDP_LOC_PORT_ID = ".1.0.8802.1.1.2.1.3.7.1.3"
+OID_LLDP_LOC_PORT_DESC = ".1.0.8802.1.1.2.1.3.7.1.4"
+OID_LLDP_REM_CHASSIS_SUBTYPE = ".1.0.8802.1.1.2.1.4.1.1.4"
+OID_LLDP_REM_CHASSIS_ID = ".1.0.8802.1.1.2.1.4.1.1.5"
+OID_LLDP_REM_PORT_ID = ".1.0.8802.1.1.2.1.4.1.1.7"
+OID_LLDP_REM_PORT_DESC = ".1.0.8802.1.1.2.1.4.1.1.8"
+OID_LLDP_REM_SYS_NAME = ".1.0.8802.1.1.2.1.4.1.1.9"
+OID_LLDP_REM_SYS_DESC = ".1.0.8802.1.1.2.1.4.1.1.10"
+OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE = ".1.0.8802.1.1.2.1.4.2.1.3"
+
+# CISCO-CDP-MIB
+OID_CDP_CACHE_ADDRESS = ".1.3.6.1.4.1.9.9.23.1.2.1.1.4"
+OID_CDP_CACHE_DEVICE_ID = ".1.3.6.1.4.1.9.9.23.1.2.1.1.6"
+OID_CDP_CACHE_DEVICE_PORT = ".1.3.6.1.4.1.9.9.23.1.2.1.1.7"
+OID_CDP_CACHE_PLATFORM = ".1.3.6.1.4.1.9.9.23.1.2.1.1.8"
+
+# MIKROTIK-MIB (mtxrNeighborTable)
+OID_MTXR_NEIGHBOR_IP = ".1.3.6.1.4.1.14988.1.1.11.1.1.2"
+OID_MTXR_NEIGHBOR_MAC = ".1.3.6.1.4.1.14988.1.1.11.1.1.3"
+OID_MTXR_NEIGHBOR_VERSION = ".1.3.6.1.4.1.14988.1.1.11.1.1.4"
+OID_MTXR_NEIGHBOR_PLATFORM = ".1.3.6.1.4.1.14988.1.1.11.1.1.5"
+OID_MTXR_NEIGHBOR_IDENTITY = ".1.3.6.1.4.1.14988.1.1.11.1.1.6"
+OID_MTXR_NEIGHBOR_IFINDEX = ".1.3.6.1.4.1.14988.1.1.11.1.1.8"
 
 OPER_STATUS_LABELS: dict[int, str] = {
     1: "up",
@@ -77,6 +103,20 @@ class ArpEntry:
     ip: str
     mac: str
     entry_type: int | None
+
+
+@dataclass(frozen=True)
+class NeighborEntry:
+    """Neighbor advertisement discovered via LLDP, CDP, or MikroTik MNDP."""
+
+    local_if_index: int | None
+    local_port_name: str | None
+    remote_ip: str | None
+    remote_mac: str | None
+    remote_name: str | None
+    remote_port: str | None
+    remote_platform: str | None
+    protocol: str
 
 
 def _parse_snmp_int(raw: str) -> int | None:
@@ -364,6 +404,221 @@ def parse_ip_net_to_media(
                 ip=ip_str,
                 mac=mac,
                 entry_type=types_by_key.get(tuple(suffix)),
+            )
+        )
+    return entries
+
+
+def _parse_3int_str_map(
+    varbinds: Sequence[SnmpVarBind], base_oid: str
+) -> dict[tuple[int, int, int], str]:
+    out: dict[tuple[int, int, int], str] = {}
+    for vb in varbinds:
+        suffix = oid_suffix_ints(vb.oid, base_oid)
+        if suffix is None or len(suffix) != 3:
+            continue
+        val = vb.value.strip()
+        if val:
+            out[(suffix[0], suffix[1], suffix[2])] = val
+    return out
+
+
+def parse_lldp_neighbors(
+    loc_port_id_vbs: Sequence[SnmpVarBind],
+    loc_port_desc_vbs: Sequence[SnmpVarBind],
+    rem_chassis_subtype_vbs: Sequence[SnmpVarBind],
+    rem_chassis_id_vbs: Sequence[SnmpVarBind],
+    rem_port_id_vbs: Sequence[SnmpVarBind],
+    rem_port_desc_vbs: Sequence[SnmpVarBind],
+    rem_sys_name_vbs: Sequence[SnmpVarBind],
+    rem_sys_desc_vbs: Sequence[SnmpVarBind],
+    rem_man_addr_vbs: Sequence[SnmpVarBind],
+) -> list[NeighborEntry]:
+    """Parse LLDP-MIB local ports and remote neighbor tables."""
+    loc_ids = parse_str_table(loc_port_id_vbs, OID_LLDP_LOC_PORT_ID)
+    loc_descs = parse_str_table(loc_port_desc_vbs, OID_LLDP_LOC_PORT_DESC)
+    loc_ports: dict[int, str] = {}
+    for port_num in set(loc_ids) | set(loc_descs):
+        name = loc_descs.get(port_num) or loc_ids.get(port_num) or ""
+        if name:
+            loc_ports[port_num] = name
+
+    chassis_subtypes: dict[tuple[int, int, int], int] = {}
+    for vb in rem_chassis_subtype_vbs:
+        suffix = oid_suffix_ints(vb.oid, OID_LLDP_REM_CHASSIS_SUBTYPE)
+        if suffix is None or len(suffix) != 3:
+            continue
+        parsed = _parse_snmp_int(vb.value)
+        if parsed is not None:
+            chassis_subtypes[(suffix[0], suffix[1], suffix[2])] = parsed
+
+    chassis_ids = _parse_3int_str_map(rem_chassis_id_vbs, OID_LLDP_REM_CHASSIS_ID)
+    rem_port_ids = _parse_3int_str_map(rem_port_id_vbs, OID_LLDP_REM_PORT_ID)
+    rem_port_descs = _parse_3int_str_map(rem_port_desc_vbs, OID_LLDP_REM_PORT_DESC)
+    rem_sys_names = _parse_3int_str_map(rem_sys_name_vbs, OID_LLDP_REM_SYS_NAME)
+    rem_sys_descs = _parse_3int_str_map(rem_sys_desc_vbs, OID_LLDP_REM_SYS_DESC)
+
+    man_ips: dict[tuple[int, int, int], str] = {}
+    for vb in rem_man_addr_vbs:
+        suffix = oid_suffix_ints(vb.oid, OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE)
+        if suffix is None or len(suffix) < 6:
+            continue
+        key = (suffix[0], suffix[1], suffix[2])
+        addr_str = _decode_inet_address(suffix[3], suffix[4], suffix[5:])
+        if not addr_str or addr_str == "0.0.0.0":
+            continue
+        # Prefer IPv4 if both IPv4 and IPv6 management addresses are advertised
+        if key not in man_ips or ("." in addr_str and "." not in man_ips[key]):
+            man_ips[key] = addr_str
+
+    all_keys = sorted(
+        set(chassis_subtypes)
+        | set(chassis_ids)
+        | set(rem_port_ids)
+        | set(rem_port_descs)
+        | set(rem_sys_names)
+        | set(rem_sys_descs)
+        | set(man_ips)
+    )
+    entries: list[NeighborEntry] = []
+    for key in all_keys:
+        _, local_port_num, _ = key
+        raw_chassis = chassis_ids.get(key, "")
+        remote_mac = (
+            normalize_mac(raw_chassis) if chassis_subtypes.get(key) == 4 else None
+        )
+        remote_port = rem_port_descs.get(key) or rem_port_ids.get(key) or None
+        entries.append(
+            NeighborEntry(
+                local_if_index=None,
+                local_port_name=loc_ports.get(local_port_num),
+                remote_ip=man_ips.get(key),
+                remote_mac=remote_mac,
+                remote_name=rem_sys_names.get(key) or None,
+                remote_port=remote_port,
+                remote_platform=rem_sys_descs.get(key) or None,
+                protocol="lldp",
+            )
+        )
+    return entries
+
+
+def _decode_cdp_ipv4(raw_hex: str) -> str | None:
+    parts = [p for p in re.split(r"[\s:-]+", raw_hex.strip()) if p]
+    if len(parts) != 4 or not all(_HEX_PAIR_RE.match(p) for p in parts):
+        return None
+    octets = bytes(int(p, 16) for p in parts)
+    addr = str(ipaddress.IPv4Address(octets))
+    return None if addr == "0.0.0.0" else addr
+
+
+def parse_cdp_neighbors(
+    addr_vbs: Sequence[SnmpVarBind],
+    dev_id_vbs: Sequence[SnmpVarBind],
+    dev_port_vbs: Sequence[SnmpVarBind],
+    platform_vbs: Sequence[SnmpVarBind],
+) -> list[NeighborEntry]:
+    """Parse CISCO-CDP-MIB cache tables."""
+    ips: dict[tuple[int, int], str] = {}
+    for vb in addr_vbs:
+        suffix = oid_suffix_ints(vb.oid, OID_CDP_CACHE_ADDRESS)
+        if suffix is None or len(suffix) != 2:
+            continue
+        ip_str = _decode_cdp_ipv4(vb.value)
+        if ip_str:
+            ips[(suffix[0], suffix[1])] = ip_str
+
+    def _str_2int(vbs: Sequence[SnmpVarBind], base: str) -> dict[tuple[int, int], str]:
+        out: dict[tuple[int, int], str] = {}
+        for vb in vbs:
+            suffix = oid_suffix_ints(vb.oid, base)
+            if suffix is None or len(suffix) != 2:
+                continue
+            val = vb.value.strip()
+            if val:
+                out[(suffix[0], suffix[1])] = val
+        return out
+
+    names = _str_2int(dev_id_vbs, OID_CDP_CACHE_DEVICE_ID)
+    ports = _str_2int(dev_port_vbs, OID_CDP_CACHE_DEVICE_PORT)
+    platforms = _str_2int(platform_vbs, OID_CDP_CACHE_PLATFORM)
+
+    all_keys = sorted(set(ips) | set(names) | set(ports) | set(platforms))
+    entries: list[NeighborEntry] = []
+    for key in all_keys:
+        if_index, _ = key
+        entries.append(
+            NeighborEntry(
+                local_if_index=if_index,
+                local_port_name=None,
+                remote_ip=ips.get(key),
+                remote_mac=None,
+                remote_name=names.get(key),
+                remote_port=ports.get(key),
+                remote_platform=platforms.get(key),
+                protocol="cdp",
+            )
+        )
+    return entries
+
+
+def parse_mikrotik_neighbors(
+    ip_vbs: Sequence[SnmpVarBind],
+    mac_vbs: Sequence[SnmpVarBind],
+    version_vbs: Sequence[SnmpVarBind],
+    platform_vbs: Sequence[SnmpVarBind],
+    identity_vbs: Sequence[SnmpVarBind],
+    ifindex_vbs: Sequence[SnmpVarBind],
+) -> list[NeighborEntry]:
+    """Parse MIKROTIK-MIB mtxrNeighborTable entries."""
+    raw_ips = parse_str_table(ip_vbs, OID_MTXR_NEIGHBOR_IP)
+    macs = parse_mac_table(mac_vbs, OID_MTXR_NEIGHBOR_MAC)
+    versions = parse_str_table(version_vbs, OID_MTXR_NEIGHBOR_VERSION)
+    platforms = parse_str_table(platform_vbs, OID_MTXR_NEIGHBOR_PLATFORM)
+    identities = parse_str_table(identity_vbs, OID_MTXR_NEIGHBOR_IDENTITY)
+    ifindices = parse_int_table(ifindex_vbs, OID_MTXR_NEIGHBOR_IFINDEX)
+
+    all_keys = sorted(
+        set(raw_ips)
+        | set(macs)
+        | set(versions)
+        | set(platforms)
+        | set(identities)
+        | set(ifindices)
+    )
+    entries: list[NeighborEntry] = []
+    for idx in all_keys:
+        remote_ip: str | None = None
+        candidate_ip = raw_ips.get(idx, "").strip()
+        if candidate_ip and candidate_ip != "0.0.0.0":
+            try:
+                ipaddress.ip_address(candidate_ip)
+                remote_ip = candidate_ip
+            except ValueError:
+                remote_ip = None
+
+        remote_mac = macs.get(idx)
+        remote_name = identities.get(idx) or None
+        if not (remote_ip or remote_mac or remote_name):
+            continue
+
+        plat = platforms.get(idx, "")
+        ver = versions.get(idx, "")
+        if plat and ver and ver not in plat:
+            remote_platform: str | None = f"{plat} {ver}"
+        else:
+            remote_platform = plat or ver or None
+
+        entries.append(
+            NeighborEntry(
+                local_if_index=ifindices.get(idx),
+                local_port_name=None,
+                remote_ip=remote_ip,
+                remote_mac=remote_mac,
+                remote_name=remote_name,
+                remote_port=None,
+                remote_platform=remote_platform,
+                protocol="mndp",
             )
         )
     return entries

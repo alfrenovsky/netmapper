@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from nettopo.mibs import (
+    OID_CDP_CACHE_ADDRESS,
+    OID_CDP_CACHE_DEVICE_ID,
+    OID_CDP_CACHE_DEVICE_PORT,
+    OID_CDP_CACHE_PLATFORM,
     OID_CISCO_VTP_VLAN_STATE,
     OID_DOT1D_BASE_PORT_IFINDEX,
     OID_DOT1D_TP_FDB_PORT,
@@ -17,18 +21,37 @@ from nettopo.mibs import (
     OID_IP_NET_TO_MEDIA_TYPE,
     OID_IP_NET_TO_PHYSICAL_PHYS,
     OID_IP_NET_TO_PHYSICAL_TYPE,
+    OID_LLDP_LOC_PORT_DESC,
+    OID_LLDP_LOC_PORT_ID,
+    OID_LLDP_REM_CHASSIS_ID,
+    OID_LLDP_REM_CHASSIS_SUBTYPE,
+    OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE,
+    OID_LLDP_REM_PORT_DESC,
+    OID_LLDP_REM_PORT_ID,
+    OID_LLDP_REM_SYS_DESC,
+    OID_LLDP_REM_SYS_NAME,
+    OID_MTXR_NEIGHBOR_IDENTITY,
+    OID_MTXR_NEIGHBOR_IFINDEX,
+    OID_MTXR_NEIGHBOR_IP,
+    OID_MTXR_NEIGHBOR_MAC,
+    OID_MTXR_NEIGHBOR_PLATFORM,
+    OID_MTXR_NEIGHBOR_VERSION,
     ArpEntry,
     FdbEntry,
+    NeighborEntry,
     mac_from_oid_octets,
     normalize_mac,
     oid_suffix_ints,
     parse_bridge_fdb,
+    parse_cdp_neighbors,
     parse_cisco_active_vlans,
     parse_dot1q_vlan_fdb_map,
     parse_int_table,
     parse_ip_net_to_media,
     parse_ip_net_to_physical,
+    parse_lldp_neighbors,
     parse_mac_table,
+    parse_mikrotik_neighbors,
     parse_qbridge_fdb,
     parse_str_table,
 )
@@ -210,4 +233,136 @@ def test_ip_net_to_physical_ipv4_and_ipv6_and_net_to_media() -> None:
     )
     assert media_entries == [
         ArpEntry(if_index=3, ip="10.20.30.40", mac="de:ad:be:ef:00:01", entry_type=4)
+    ]
+
+
+def test_parse_lldp_neighbors() -> None:
+    entries = parse_lldp_neighbors(
+        loc_port_id_vbs=[SnmpVarBind(f"{OID_LLDP_LOC_PORT_ID}.2", "STRING", "ether2")],
+        loc_port_desc_vbs=[
+            SnmpVarBind(f"{OID_LLDP_LOC_PORT_DESC}.2", "STRING", "ether2_UPLINK")
+        ],
+        rem_chassis_subtype_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.0.2.1", "INTEGER", "4")
+        ],
+        rem_chassis_id_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_ID}.0.2.1", "Hex-STRING", "2C C8 1B A6 DA 5B")
+        ],
+        rem_port_id_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_PORT_ID}.0.2.1", "STRING", "Port1")
+        ],
+        rem_port_desc_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_PORT_DESC}.0.2.1", "STRING", "SFP1_UPLINK")
+        ],
+        rem_sys_name_vbs=[
+            SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.0.2.1", "STRING", "SW-DTICS")
+        ],
+        rem_sys_desc_vbs=[
+            SnmpVarBind(
+                f"{OID_LLDP_REM_SYS_DESC}.0.2.1",
+                "STRING",
+                "CSS326-24G-2S+ SwOS v2.18",
+            )
+        ],
+        rem_man_addr_vbs=[
+            SnmpVarBind(
+                f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.2.1.1.4.10.65.0.4",
+                "INTEGER",
+                "2",
+            ),
+            SnmpVarBind(
+                f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.2.1.2.16.254.128.0.0.0.0.0.0.0.0.0.0.0.0.0.1",
+                "INTEGER",
+                "2",
+            ),
+        ],
+    )
+    assert entries == [
+        NeighborEntry(
+            local_if_index=None,
+            local_port_name="ether2_UPLINK",
+            remote_ip="10.65.0.4",
+            remote_mac="2c:c8:1b:a6:da:5b",
+            remote_name="SW-DTICS",
+            remote_port="SFP1_UPLINK",
+            remote_platform="CSS326-24G-2S+ SwOS v2.18",
+            protocol="lldp",
+        )
+    ]
+
+
+def test_parse_cdp_and_mikrotik_neighbors() -> None:
+    cdp = parse_cdp_neighbors(
+        addr_vbs=[
+            SnmpVarBind(f"{OID_CDP_CACHE_ADDRESS}.5.1", "Hex-STRING", "0A 00 02 02"),
+            SnmpVarBind(f"{OID_CDP_CACHE_ADDRESS}.6.1", "Hex-STRING", "00 00 00 00"),
+        ],
+        dev_id_vbs=[SnmpVarBind(f"{OID_CDP_CACHE_DEVICE_ID}.5.1", "STRING", "cat-sw1")],
+        dev_port_vbs=[
+            SnmpVarBind(f"{OID_CDP_CACHE_DEVICE_PORT}.5.1", "STRING", "GigabitEthernet0/1")
+        ],
+        platform_vbs=[
+            SnmpVarBind(f"{OID_CDP_CACHE_PLATFORM}.5.1", "STRING", "cisco WS-C2960")
+        ],
+    )
+    assert cdp == [
+        NeighborEntry(
+            local_if_index=5,
+            local_port_name=None,
+            remote_ip="10.0.2.2",
+            remote_mac=None,
+            remote_name="cat-sw1",
+            remote_port="GigabitEthernet0/1",
+            remote_platform="cisco WS-C2960",
+            protocol="cdp",
+        )
+    ]
+
+    mtxr = parse_mikrotik_neighbors(
+        ip_vbs=[
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.65.0.4"),
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.2", "IpAddress", "0.0.0.0"),
+        ],
+        mac_vbs=[
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", "2C C8 1B A6 DA 5B"),
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.2", "Hex-STRING", "E4 8D 8C 72 BE D8"),
+        ],
+        version_vbs=[
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_VERSION}.1", "STRING", "2.18"),
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_VERSION}.2", "STRING", "7.20.2 (stable)"),
+        ],
+        platform_vbs=[
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_PLATFORM}.1", "STRING", "MikroTik"),
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_PLATFORM}.2", "STRING", "MikroTik"),
+        ],
+        identity_vbs=[
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "SW-DTICS"),
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.2", "STRING", "AP-ONLY-L2"),
+        ],
+        ifindex_vbs=[
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "1"),
+            SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.2", "INTEGER", "2"),
+        ],
+    )
+    assert mtxr == [
+        NeighborEntry(
+            local_if_index=1,
+            local_port_name=None,
+            remote_ip="10.65.0.4",
+            remote_mac="2c:c8:1b:a6:da:5b",
+            remote_name="SW-DTICS",
+            remote_port=None,
+            remote_platform="MikroTik 2.18",
+            protocol="mndp",
+        ),
+        NeighborEntry(
+            local_if_index=2,
+            local_port_name=None,
+            remote_ip=None,
+            remote_mac="e4:8d:8c:72:be:d8",
+            remote_name="AP-ONLY-L2",
+            remote_port=None,
+            remote_platform="MikroTik 7.20.2 (stable)",
+            protocol="mndp",
+        ),
     ]

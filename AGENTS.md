@@ -8,7 +8,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ### `nettopo` Service (`docker-compose.yml`, `build/nettopo/Dockerfile`)
 - **Containerized Execution**: All builds, runtime SNMP discovery, Graphviz compilation, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python, host `net-snmp`, or host Graphviz tooling.
-- **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`), Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`), and `graphviz` (`dot`) + `fonts-liberation`.
+- **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`), Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`), `graphviz` (`dot`) + `fonts-liberation`, and `ieee-data` (offline IEEE MA-L/MA-M/MA-S OUI tables).
 - **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo` (default UID/GID `1000:1000`, overridden at runtime via `--user "$(id -u):$(id -g)"` in `nettopo.sh` so files dumped to `/app/data` match host ownership).
 - **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention, `NETTOPO_DATA_DIR=/app/data`) for direct in-container output dumps, bind-mounts `./src:/app/src:ro`, `./tests:/app/tests:ro`, and `./pyproject.toml:/app/pyproject.toml:ro` with `PYTHONDONTWRITEBYTECODE=1` so code/test edits apply without rebuilding `nettopo:local`, and loads optional `./project.env` (`required: false`) via `env_file`.
 
@@ -27,11 +27,11 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ### Multi-Switch Topology Mapping (`src/nettopo/topology.py`, `src/nettopo/map_formatters.py`)
 - **Concurrent Neighbor Crawler**: Starts from `NETTOPO_HOST` (plus `--seed`), polls `LLDP-MIB`, `CISCO-CDP-MIB`, and `MIKROTIK-MIB::mtxrNeighborTable` (skipped on SwOS `.1.3.6.1.4.1.14988.2`, plus optional `--probe-arp` sweep) via `ThreadPoolExecutor` (default `--workers 4`), automatically re-probes timed-out neighbors and retries responsive ones at reduced concurrency (`min(2, workers)`) and smaller bulk-walk `max_repetitions`, deduplicates multi-homed devices by MAC/IP, and globally enriches L2-only switches with ARP IPs.
-- **Link Inference**: Infers physical point-to-point links via LLDP/CDP and FDB direct-hop analysis (`_is_strictly_between` removes transitive shortcuts when an inline switch sits between two endpoints), detects 3+ port shared unmanaged switch segments, and attributes unreachable neighbors to the most-specific downstream switch port.
+- **Link Inference & Vendor/MAC Pinning**: Infers physical point-to-point links via LLDP/CDP and FDB direct-hop analysis (`_is_strictly_between` removes transitive shortcuts when an inline switch sits between two endpoints), detects 3+ port shared unmanaged switch segments, attributes unreachable neighbors to the most-specific downstream switch port, resolves vendor/model via `src/nettopo/vendors.py` (SNMP `sysObjectID` PEN, `sysDescr` model parsing, offline `ieee-data` OUI tables), and places repeatable `--mac MAC[=LABEL]` endpoints onto their most-specific leaf access port or unmanaged segment (`locate_pinned_macs`).
 
 ### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/map_formatters.py`, `src/nettopo/cli.py`)
 - Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `--data-dir`, `--no-save`, `-o/--output` (relative names resolve inside `/app/data`), and `--debug`. By default it dumps `<host>_macs.{txt,json,csv}` directly inside `/app/data` (`./data/nettopo`).
-- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,svg,pdf,all}`, `--max-depth`, `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json`) inside `/app/data`.
+- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,svg,pdf,all}`, repeatable `--mac MAC[=LABEL]`, `--max-depth`, `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json`) inside `/app/data`.
 
 ---
 
@@ -58,7 +58,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │       ├── snmp.py            # net-snmp subprocess wrapper with 0600 temporary config
 │       ├── mibs.py            # OID constants and MIB / neighbor parsers
 │       ├── discovery.py       # Auto-detect port-to-MAC discovery and ARP correlation
-│       ├── topology.py        # Multi-device SNMP crawler and FDB link-inference engine
+│       ├── topology.py        # Multi-device SNMP crawler, FDB link-inference & MAC pinning
+│       ├── vendors.py         # Offline IEEE OUI vendor lookup & SNMP model extractor
 │       ├── formatters.py      # Single-device table, summary, JSON, and CSV formatters
 │       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, DOT & SVG/PDF compiler
 │       └── cli.py             # argparse CLI (`nettopo macs`, `nettopo map`)
@@ -69,6 +70,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │   ├── test_mibs.py
 │   ├── test_discovery.py
 │   ├── test_topology.py
+│   ├── test_vendors.py
 │   ├── test_formatters.py
 │   └── test_map_formatters.py
 └── data/
@@ -112,6 +114,7 @@ docker compose run --rm nettopo macs
 # 4. Crawl connected switches and build the full topology map inside /app/data
 ./nettopo.sh map
 ./nettopo.sh map --format all --save-per-device --debug
+./nettopo.sh map --format all --mac 00:80:91:00:00:01=Toshiba-Printer
 ./nettopo.sh map --switches-only --probe-arp
 docker compose run --rm nettopo map --format all
 

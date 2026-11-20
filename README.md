@@ -6,7 +6,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ## Features
 
-- **100% Containerized Execution**: Runs Python 3.13, `uv`, `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`), and Graphviz (`dot` with `fonts-liberation`) inside Docker Compose (`nettopo:local`) — no host Python, `net-snmp`, or Graphviz installation required. `./src`, `./tests`, and `./pyproject.toml` are bind-mounted read-only (`PYTHONDONTWRITEBYTECODE=1`), so code and test changes apply immediately without rebuilding the image.
+- **100% Containerized Execution**: Runs Python 3.13, `uv`, `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`), Graphviz (`dot` with `fonts-liberation`), and the offline IEEE OUI database (`ieee-data`) inside Docker Compose (`nettopo:local`) — no host Python, `net-snmp`, or Graphviz installation required. `./src`, `./tests`, and `./pyproject.toml` are bind-mounted read-only (`PYTHONDONTWRITEBYTECODE=1`), so code and test changes apply immediately without rebuilding the image.
 - **Auto-Detect MIB Discovery & L2/L3 Correlation**:
   - `SNMPv2-MIB`: `sysName`, `sysDescr`, `sysObjectID`
   - `IF-MIB`: `ifName`, `ifDescr`, `ifAlias`, `ifOperStatus`, `ifPhysAddress`
@@ -17,6 +17,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Multi-Switch Topology Mapping (`nettopo map`)**:
   - Crawls neighboring switches concurrently (default `--workers 4`) via `LLDP-MIB`, `CISCO-CDP-MIB`, `MIKROTIK-MIB::mtxrNeighborTable` (skipped on L2-only SwOS), and optional `--probe-arp` sweep, with an automatic timeout retry pass at reduced concurrency and smaller `max-repetitions`.
   - Infers direct port-to-port physical links via LLDP/CDP and FDB direct-hop analysis (eliminating transitive shortcuts across multi-hop SwOS/L2 chains and detecting shared unmanaged switch segments).
+  - Resolves vendor and hardware model on switches/APs and pinned endpoints using SNMP `sysObjectID` PENs, `sysDescr` parsing, and offline `ieee-data` OUI lookups.
+  - Supports repeatable `--mac MAC[=LABEL]` flags to pin specific MAC endpoints directly onto their leaf switch/access port across all topology outputs.
   - Enriches L2-only switches globally with ARP IPs from upstream routers.
 - **SNMPv2c & SNMPv3 Support**: Full support for `noAuthNoPriv`, `authNoPriv`, and `authPriv` (MD5/SHA/SHA-224/SHA-256/SHA-384/SHA-512 and DES/AES/AES-128/AES-192/AES-256).
 - **Credential Safety**: Writes credentials to an ephemeral `0600` `snmp.conf` inside a `0700` temporary directory via `SNMPCONFPATH`, so community strings and passphrases never appear in process arguments or `ps`.
@@ -145,6 +147,9 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 # Dump table, JSON, Mermaid, Graphviz DOT, SVG, and PDF + per-device MAC JSON files
 ./nettopo.sh map --format all --save-per-device --debug
 
+# Pin specific MAC addresses (with optional =Label) onto their leaf switch ports
+./nettopo.sh map --format all --mac 00:80:91:00:00:01=Toshiba-Printer --mac 00:00:74:00:00:02=Ricoh-Printer
+
 # Exclude APs or fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik switches
 ./nettopo.sh map --switches-only
 ./nettopo.sh map --probe-arp --max-depth 4 --workers 4
@@ -202,7 +207,8 @@ All writable container output data is stored per service under **`./data/<servic
 │       ├── map_formatters.py
 │       ├── mibs.py
 │       ├── snmp.py
-│       └── topology.py
+│       ├── topology.py
+│       └── vendors.py
 └── tests/
     ├── __init__.py
     ├── test_config.py
@@ -211,5 +217,6 @@ All writable container output data is stored per service under **`./data/<servic
     ├── test_map_formatters.py
     ├── test_mibs.py
     ├── test_snmp.py
-    └── test_topology.py
+    ├── test_topology.py
+    └── test_vendors.py
 ```

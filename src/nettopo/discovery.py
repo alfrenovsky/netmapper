@@ -46,9 +46,10 @@ from nettopo.mibs import (
     parse_qbridge_fdb,
     parse_str_table,
 )
-from nettopo.snmp import SnmpError, SnmpVarBind
+from nettopo.snmp import SnmpError, SnmpTimeoutError, SnmpVarBind
 
 SUPPORTED_DISCOVERY_SOURCES = frozenset({"auto", "bridge", "arp", "all"})
+_SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _NATURAL_SPLIT_RE = re.compile(r"(\d+)")
 _GLOB_CHARS = frozenset({"*", "?", "["})
 
@@ -251,6 +252,25 @@ def _fetch_arp_entries(
     return filtered, table_name
 
 
+def _walk_optional_on_timeout(
+    client: SnmpClientProtocol,
+    oid: str,
+    *,
+    label: str,
+    debug: bool,
+    stderr: TextIO,
+) -> list[SnmpVarBind]:
+    try:
+        return client.walk(oid)
+    except SnmpTimeoutError as exc:
+        _debug_log(
+            debug,
+            stderr,
+            f"{label} walk timed out; continuing without it ({exc})",
+        )
+        return []
+
+
 def _fetch_l2_fdb_entries(
     client: SnmpClientProtocol,
     *,
@@ -263,10 +283,28 @@ def _fetch_l2_fdb_entries(
         client.walk(OID_DOT1D_BASE_PORT_IFINDEX), OID_DOT1D_BASE_PORT_IFINDEX
     )
 
-    q_port_vbs = client.walk(OID_DOT1Q_TP_FDB_PORT)
+    q_port_vbs = _walk_optional_on_timeout(
+        client,
+        OID_DOT1Q_TP_FDB_PORT,
+        label="Q-BRIDGE-MIB dot1qTpFdbPort",
+        debug=debug,
+        stderr=stderr,
+    )
     if q_port_vbs:
-        q_status_vbs = client.walk(OID_DOT1Q_TP_FDB_STATUS)
-        vlan_fdb_vbs = client.walk(OID_DOT1Q_VLAN_FDB_ID)
+        q_status_vbs = _walk_optional_on_timeout(
+            client,
+            OID_DOT1Q_TP_FDB_STATUS,
+            label="Q-BRIDGE-MIB dot1qTpFdbStatus",
+            debug=debug,
+            stderr=stderr,
+        )
+        vlan_fdb_vbs = _walk_optional_on_timeout(
+            client,
+            OID_DOT1Q_VLAN_FDB_ID,
+            label="Q-BRIDGE-MIB dot1qVlanFdbId",
+            debug=debug,
+            stderr=stderr,
+        )
         vlan_by_fdb = parse_dot1q_vlan_fdb_map(vlan_fdb_vbs)
         raw_fdb = parse_qbridge_fdb(q_port_vbs, q_status_vbs, vlan_by_fdb)
         _debug_log(
@@ -277,7 +315,17 @@ def _fetch_l2_fdb_entries(
         return _resolve_fdb_ifindices(raw_fdb, base_port_map, include_self=include_self)
 
     b_port_vbs = client.walk(OID_DOT1D_TP_FDB_PORT)
-    b_status_vbs = client.walk(OID_DOT1D_TP_FDB_STATUS) if b_port_vbs else []
+    b_status_vbs = (
+        _walk_optional_on_timeout(
+            client,
+            OID_DOT1D_TP_FDB_STATUS,
+            label="BRIDGE-MIB dot1dTpFdbStatus",
+            debug=debug,
+            stderr=stderr,
+        )
+        if b_port_vbs
+        else []
+    )
     bridge_entries = parse_bridge_fdb(b_port_vbs, b_status_vbs, source="bridge")
     _debug_log(debug, stderr, f"BRIDGE-MIB probe: {len(bridge_entries)} entries")
 
@@ -385,9 +433,31 @@ def discover_port_macs(
     interfaces = _fetch_interfaces(client)
     _debug_log(debug_enabled, err_stream, f"IF-MIB interfaces discovered: {len(interfaces)}")
 
-    arp_entries, _ = _fetch_arp_entries(
-        client, include_self=include_self, debug=debug_enabled, stderr=err_stream
-    )
+    is_swos = (device.sys_object_id or "").strip() == _SWOS_SYS_OBJECT_ID
+    if normalized_source in {"auto", "bridge"} and is_swos:
+        arp_entries = []
+        _debug_log(
+            debug_enabled,
+            err_stream,
+            "ARP probe skipped on L2-only SwOS device",
+        )
+    else:
+        try:
+            arp_entries, _ = _fetch_arp_entries(
+                client,
+                include_self=include_self,
+                debug=debug_enabled,
+                stderr=err_stream,
+            )
+        except SnmpTimeoutError as exc:
+            if normalized_source in {"arp", "all"}:
+                raise
+            _debug_log(
+                debug_enabled,
+                err_stream,
+                f"ARP probe timed out in {normalized_source} mode; continuing ({exc})",
+            )
+            arp_entries = []
     ips_by_mac_map: dict[str, set[str]] = defaultdict(set)
     arp_ips_by_if_mac: dict[tuple[int, str], set[str]] = defaultdict(set)
     for arp in arp_entries:

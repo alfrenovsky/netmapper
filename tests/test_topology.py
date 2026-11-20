@@ -633,3 +633,108 @@ def test_bridge_svi_arp_skipped_when_physical_port_sees_peer() -> None:
         ("MainRouter", "ether11_SERVERS", "SW-DIST-1", "Port17"),
         ("SW-DIST-1", "SFP1", "SW-DIST-2", "SFP24"),
     }
+
+
+def test_crawl_retries_transient_timeout_and_skips_mtxr_on_swos() -> None:
+    rtr_mac = "74:4d:28:c1:57:72"
+    sw_mac = "dc:2c:6e:a6:ff:5b"
+
+    router_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "MainRouter"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+            OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+            ),
+        },
+        "walks": {
+            OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.9", "STRING", "ether9_LAN")],
+            OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.9", "INTEGER", "1")],
+            OID_IF_PHYS_ADDRESS: [
+                SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.9", "Hex-STRING", _mac_to_hex(rtr_mac))
+            ],
+            OID_DOT1D_BASE_PORT_IFINDEX: [
+                SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.9", "INTEGER", "9")
+            ],
+            OID_DOT1Q_TP_FDB_PORT: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw_mac)}", "INTEGER", "9")
+            ],
+            OID_DOT1Q_TP_FDB_STATUS: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw_mac)}", "INTEGER", "3")
+            ],
+            OID_MTXR_NEIGHBOR_IP: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.0.2")
+            ],
+            OID_MTXR_NEIGHBOR_MAC: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(sw_mac))
+            ],
+            OID_MTXR_NEIGHBOR_IDENTITY: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "SW-FLAKY")
+            ],
+            OID_MTXR_NEIGHBOR_IFINDEX: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "9")
+            ],
+        },
+    }
+    sw_flaky = _make_swos_device(
+        name="SW-FLAKY",
+        chassis_mac=sw_mac,
+        ports={23: ("Port23", sw_mac)},
+        fdb=[(23, rtr_mac)],
+    )
+    devices_by_host = {"10.0.0.1": router_dev, "10.0.0.2": sw_flaky}
+
+    sw_configs: list[SnmpConfig] = []
+    sw_walked_oids: list[str] = []
+    sw_fdb_attempts = 0
+
+    class FlakySwosClient(MultiFakeSnmpClient):
+        def walk(
+            self,
+            oid: str,
+            *,
+            hex_strings: bool = False,
+            community_override: str | None = None,
+            context_override: str | None = None,
+        ) -> list[SnmpVarBind]:
+            nonlocal sw_fdb_attempts
+            if self.config.host == "10.0.0.2":
+                sw_walked_oids.append(oid)
+                if oid == OID_DOT1D_TP_FDB_PORT:
+                    sw_fdb_attempts += 1
+                    if sw_fdb_attempts == 1:
+                        raise SnmpTimeoutError("Timeout: transient FDB bulkwalk drop")
+            return super().walk(
+                oid,
+                hex_strings=hex_strings,
+                community_override=community_override,
+                context_override=context_override,
+            )
+
+    def _factory(c: SnmpConfig) -> FlakySwosClient:
+        if c.host == "10.0.0.2":
+            sw_configs.append(c)
+        return FlakySwosClient(c, devices_by_host)
+
+    cfg = SnmpConfig(
+        host="10.0.0.1",
+        version="2c",
+        community="public",
+        timeout=3.0,
+        max_repetitions=25,
+    )
+    topo = crawl_topology(cfg, client_factory=_factory, workers=4)
+
+    assert [d.device_id for d in topo.devices] == ["MainRouter", "SW-FLAKY"]
+    assert topo.unreachable == ()
+    assert len(topo.links) == 1
+    assert (
+        topo.links[0].src_device_id,
+        topo.links[0].src_port,
+        topo.links[0].dst_device_id,
+        topo.links[0].dst_port,
+    ) == ("MainRouter", "ether9_LAN", "SW-FLAKY", "Port23")
+    assert sw_configs[-1].timeout >= 5.0
+    assert sw_configs[-1].max_repetitions <= 10
+    assert OID_MTXR_NEIGHBOR_MAC not in sw_walked_oids

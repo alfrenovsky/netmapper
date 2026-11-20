@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import pytest
+
 from nettopo.config import SnmpConfig
 from nettopo.discovery import discover_port_macs, natural_sort_key
 from nettopo.mibs import (
@@ -27,7 +29,7 @@ from nettopo.mibs import (
     OID_SYS_NAME,
     OID_SYS_OBJECT_ID,
 )
-from nettopo.snmp import SnmpAuthError, SnmpVarBind
+from nettopo.snmp import SnmpAuthError, SnmpTimeoutError, SnmpVarBind
 
 
 class FakeSnmpClient:
@@ -370,3 +372,39 @@ def test_source_all_preserves_both_l2_and_arp() -> None:
     assert res.sources_used == ("arp", "bridge")
     assert res.ports[0].mac_count == 1
     assert res.ports[0].entry_count == 2
+
+
+def test_swos_skips_arp_and_survives_fdb_status_timeout() -> None:
+    swos_scalars = _base_scalars(
+        sys_name="SW-ACCESS-1",
+        sys_descr="CRS326-24G-2S+ SwOS v2.19",
+        sys_oid=".1.3.6.1.4.1.14988.2",
+    )
+    walks = {
+        (OID_IF_NAME, None, None): [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "Port1")],
+        (OID_IF_OPER_STATUS, None, None): [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+        (OID_DOT1D_BASE_PORT_IFINDEX, None, None): [
+            SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.1", "INTEGER", "1")
+        ],
+        (OID_DOT1D_TP_FDB_PORT, None, None): [
+            SnmpVarBind(f"{OID_DOT1D_TP_FDB_PORT}.0.17.34.51.68.85", "INTEGER", "1")
+        ],
+    }
+    walk_errors = {
+        (OID_IP_NET_TO_PHYSICAL_PHYS, None, None): SnmpTimeoutError("Timeout ARP v6"),
+        (OID_IP_NET_TO_MEDIA_PHYS, None, None): SnmpTimeoutError("Timeout ARP v4"),
+        (OID_DOT1Q_TP_FDB_PORT, None, None): SnmpTimeoutError("Timeout Q-BRIDGE"),
+        (OID_DOT1D_TP_FDB_STATUS, None, None): SnmpTimeoutError("Timeout FDB status"),
+    }
+    client = FakeSnmpClient(
+        _cfg(), scalars=swos_scalars, walks=walks, walk_errors=walk_errors
+    )
+
+    res = discover_port_macs(client, source="auto")
+    assert res.sources_used == ("bridge",)
+    assert len(res.ports) == 1
+    assert res.ports[0].interface.name == "Port1"
+    assert res.ports[0].entries[0].mac == "00:11:22:33:44:55"
+
+    with pytest.raises(SnmpTimeoutError):
+        discover_port_macs(client, source="arp")

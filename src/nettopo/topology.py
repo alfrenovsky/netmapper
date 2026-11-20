@@ -48,11 +48,12 @@ from nettopo.mibs import (
     parse_lldp_neighbors,
     parse_mikrotik_neighbors,
 )
-from nettopo.snmp import NetSnmpClient, SnmpError
+from nettopo.snmp import NetSnmpClient, SnmpError, SnmpTimeoutError
 
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
 
 _L2_SOURCES = frozenset({"qbridge", "bridge", "cisco-vlan"})
+_SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _LOCAL_IDENTITY_IF_TYPES = frozenset({6, 117, 135, 161, 209})
 _BRIDGE_SVI_IF_TYPES = frozenset({209})
 _SWITCH_KEYWORDS = ("swos", "crs", "css", "catalyst", "procurve", "switch")
@@ -239,8 +240,9 @@ def _poll_neighbors(
             )
         )
 
-    # MIKROTIK-MIB mtxrNeighborTable (RouterOS devices)
-    if (sys_object_id or "").startswith(".1.3.6.1.4.1.14988."):
+    # MIKROTIK-MIB mtxrNeighborTable (RouterOS devices; SwOS does not implement it)
+    sys_oid = (sys_object_id or "").strip()
+    if sys_oid.startswith(".1.3.6.1.4.1.14988.") and sys_oid != _SWOS_SYS_OBJECT_ID:
         try:
             mtxr_macs = client.walk(OID_MTXR_NEIGHBOR_MAC, hex_strings=True)
         except SnmpError:
@@ -318,10 +320,14 @@ def _poll_single_device(
     )
 
 
-def _fast_arp_probe(
-    ip: str, base_config: SnmpConfig, factory: ClientFactory
+def _quick_snmp_probe(
+    ip: str,
+    base_config: SnmpConfig,
+    factory: ClientFactory,
+    *,
+    timeout: float = 1.5,
 ) -> bool:
-    probe_cfg = base_config.with_overrides(host=ip, timeout=1.0, retries=0)
+    probe_cfg = base_config.with_overrides(host=ip, timeout=timeout, retries=0)
     client = factory(probe_cfg)
     try:
         vbs = client.get([OID_SYS_OBJECT_ID])
@@ -738,7 +744,7 @@ def crawl_topology(
     extra_seeds: Sequence[str] = (),
     max_depth: int = 4,
     max_devices: int = 100,
-    workers: int = 8,
+    workers: int = 4,
     probe_arp: bool = False,
     switches_only: bool = False,
     include_self: bool = False,
@@ -849,11 +855,53 @@ def crawl_topology(
                     ),
                 )
 
+    def _record_unreachable(
+        host: str,
+        seen_dev: str | None,
+        seen_port: str | None,
+        nbr: NeighborEntry | None,
+        exc: SnmpError,
+    ) -> None:
+        key = (host, nbr.remote_mac if nbr else None)
+        unreachable_by_key.setdefault(
+            key,
+            UnreachableNeighbor(
+                host=host,
+                name=nbr.remote_name if nbr else None,
+                mac=nbr.remote_mac if nbr else None,
+                platform=nbr.remote_platform if nbr else None,
+                protocol=nbr.protocol if nbr else "snmp",
+                seen_on_device_id=seen_dev or base_config.host,
+                seen_on_port=seen_port or "-",
+                error=str(exc),
+            ),
+        )
+
+    def _accept_polled_device(
+        polled: CrawledDevice,
+        cur_depth: int,
+        is_seed_item: bool,
+        next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]],
+        *,
+        note: str = "Crawled",
+    ) -> None:
+        added = _merge_or_append(polled, is_seed_item)
+        if added is not None:
+            _debug_log(
+                debug,
+                err_stream,
+                f"{note} {added.device_id} ({added.mgmt_ip}, role={added.role}, depth={cur_depth}, own_macs={len(added.own_macs)})",
+            )
+            _enqueue_neighbors(added, next_frontier)
+
     depth = 0
     while frontier and depth <= max_depth and len(crawled) < max_devices:
         remaining_slots = max_devices - len(crawled)
         batch = frontier[:remaining_slots]
         next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = []
+        timed_out_batch: list[
+            tuple[str, str | None, str | None, NeighborEntry | None, SnmpTimeoutError]
+        ] = []
 
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             future_map = {
@@ -875,35 +923,95 @@ def crawl_topology(
                 except SnmpError as exc:
                     if depth == 0 and host == base_config.host:
                         raise
-                    _debug_log(
-                        debug,
-                        err_stream,
-                        f"Neighbor {host} unreachable via SNMP: {exc}",
-                    )
-                    key = (host, nbr.remote_mac if nbr else None)
-                    unreachable_by_key.setdefault(
-                        key,
-                        UnreachableNeighbor(
-                            host=host,
-                            name=nbr.remote_name if nbr else None,
-                            mac=nbr.remote_mac if nbr else None,
-                            platform=nbr.remote_platform if nbr else None,
-                            protocol=nbr.protocol if nbr else "snmp",
-                            seen_on_device_id=seen_dev or base_config.host,
-                            seen_on_port=seen_port or "-",
-                            error=str(exc),
-                        ),
-                    )
+                    if isinstance(exc, SnmpTimeoutError):
+                        timed_out_batch.append((host, seen_dev, seen_port, nbr, exc))
+                    else:
+                        _debug_log(
+                            debug,
+                            err_stream,
+                            f"Neighbor {host} unreachable via SNMP: {exc}",
+                        )
+                        _record_unreachable(host, seen_dev, seen_port, nbr, exc)
                     continue
 
-                added = _merge_or_append(polled, depth == 0)
-                if added is not None:
-                    _debug_log(
-                        debug,
-                        err_stream,
-                        f"Crawled {added.device_id} ({added.mgmt_ip}, role={added.role}, depth={depth}, own_macs={len(added.own_macs)})",
-                    )
-                    _enqueue_neighbors(added, next_frontier)
+                _accept_polled_device(polled, depth, depth == 0, next_frontier)
+
+        if timed_out_batch:
+            retry_candidates: list[
+                tuple[str, str | None, str | None, NeighborEntry | None]
+            ] = []
+            with ThreadPoolExecutor(
+                max_workers=min(4, max(1, workers))
+            ) as probe_pool:
+                probe_futures = {
+                    probe_pool.submit(
+                        _quick_snmp_probe,
+                        host,
+                        base_config,
+                        factory,
+                        timeout=1.5,
+                    ): (host, seen_dev, seen_port, nbr, exc)
+                    for host, seen_dev, seen_port, nbr, exc in timed_out_batch
+                }
+                for fut in as_completed(probe_futures):
+                    host, seen_dev, seen_port, nbr, orig_exc = probe_futures[fut]
+                    if fut.result():
+                        retry_candidates.append((host, seen_dev, seen_port, nbr))
+                    else:
+                        _debug_log(
+                            debug,
+                            err_stream,
+                            f"Neighbor {host} unreachable via SNMP: {orig_exc}",
+                        )
+                        _record_unreachable(host, seen_dev, seen_port, nbr, orig_exc)
+
+            if retry_candidates:
+                _debug_log(
+                    debug,
+                    err_stream,
+                    f"Retrying {len(retry_candidates)} responsive neighbor(s) after timeout with gentler SNMP settings",
+                )
+                retry_config = base_config.with_overrides(
+                    timeout=max(base_config.timeout, 5.0),
+                    retries=max(base_config.retries, 2),
+                    max_repetitions=min(base_config.max_repetitions, 10),
+                )
+                with ThreadPoolExecutor(
+                    max_workers=min(2, max(1, workers))
+                ) as retry_pool:
+                    retry_futures = {
+                        retry_pool.submit(
+                            _poll_single_device,
+                            host,
+                            retry_config,
+                            factory,
+                            depth=depth,
+                            is_seed=False,
+                            include_self=include_self,
+                        ): (host, seen_dev, seen_port, nbr)
+                        for host, seen_dev, seen_port, nbr in retry_candidates
+                    }
+                    for fut in as_completed(retry_futures):
+                        host, seen_dev, seen_port, nbr = retry_futures[fut]
+                        try:
+                            polled = fut.result()
+                        except SnmpError as retry_exc:
+                            _debug_log(
+                                debug,
+                                err_stream,
+                                f"Neighbor {host} retry failed via SNMP: {retry_exc}",
+                            )
+                            _record_unreachable(
+                                host, seen_dev, seen_port, nbr, retry_exc
+                            )
+                            continue
+                        _accept_polled_device(
+                            polled,
+                            depth,
+                            False,
+                            next_frontier,
+                            note="Crawled on retry:",
+                        )
 
         frontier = next_frontier
         depth += 1
@@ -938,7 +1046,13 @@ def crawl_topology(
             )
             with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
                 probe_futures = {
-                    pool.submit(_fast_arp_probe, item[0], base_config, factory): item
+                    pool.submit(
+                        _quick_snmp_probe,
+                        item[0],
+                        base_config,
+                        factory,
+                        timeout=1.0,
+                    ): item
                     for item in arp_candidates
                 }
                 for fut in as_completed(probe_futures):

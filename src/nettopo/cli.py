@@ -255,8 +255,8 @@ def build_parser() -> argparse.ArgumentParser:
     map_group.add_argument(
         "--workers",
         type=int,
-        default=8,
-        help="Concurrent SNMP polling workers (default: 8)",
+        default=4,
+        help="Concurrent SNMP polling workers (default: 4)",
     )
     map_group.add_argument(
         "--seed",

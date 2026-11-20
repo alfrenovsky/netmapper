@@ -8,4 +8,4 @@ services:
       - path: ./project.env
         required: false
     volumes:
-      - ./data:/app/data
+      - ./data/nettopo:/app/data

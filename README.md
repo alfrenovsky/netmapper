@@ -6,7 +6,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ## Features
 
-- **100% Containerized Execution**: Runs Python 3.13, `uv`, and `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`) inside Docker Compose (`nettopo:local`) — no host Python or host `net-snmp` required.
+- **100% Containerized Execution**: Runs Python 3.13, `uv`, `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`), and Graphviz (`dot` with `fonts-liberation`) inside Docker Compose (`nettopo:local`) — no host Python, `net-snmp`, or Graphviz installation required.
 - **Auto-Detect MIB Discovery & L2/L3 Correlation**:
   - `SNMPv2-MIB`: `sysName`, `sysDescr`, `sysObjectID`
   - `IF-MIB`: `ifName`, `ifDescr`, `ifAlias`, `ifOperStatus`, `ifPhysAddress`
@@ -20,7 +20,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
   - Enriches L2-only switches globally with ARP IPs from upstream routers.
 - **SNMPv2c & SNMPv3 Support**: Full support for `noAuthNoPriv`, `authNoPriv`, and `authPriv` (MD5/SHA/SHA-224/SHA-256/SHA-384/SHA-512 and DES/AES/AES-128/AES-192/AES-256).
 - **Credential Safety**: Writes credentials to an ephemeral `0600` `snmp.conf` inside a `0700` temporary directory via `SNMPCONFPATH`, so community strings and passphrases never appear in process arguments or `ps`.
-- **Flexible Outputs**: Human-readable `table`/ASCII topology tree, compact `--summary`, `json`, `csv`, `mermaid`, `dot`, and `--format all`, dumped directly inside `/app/data` (`./data/nettopo`).
+- **Flexible Outputs**: Human-readable `table`/ASCII topology tree, compact `--summary`, `json`, `csv`, `mermaid`, `dot`, Graphviz-compiled `svg`/`pdf`, and `--format all` (`txt`, `json`, `mmd`, `dot`, `svg`, and `pdf`), dumped directly inside `/app/data` (`./data/nettopo`).
 
 ---
 
@@ -142,15 +142,16 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 # Crawl neighbors and build a multi-switch topology map (table + ASCII tree)
 ./nettopo.sh map
 
-# Dump table, JSON, Mermaid, and Graphviz DOT + per-device MAC JSON files
+# Dump table, JSON, Mermaid, Graphviz DOT, SVG, and PDF + per-device MAC JSON files
 ./nettopo.sh map --format all --save-per-device --debug
 
 # Exclude APs or fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik switches
 ./nettopo.sh map --switches-only
 ./nettopo.sh map --probe-arp --max-depth 4 --workers 8
 
-# Dump a single map format (json | mermaid | dot) or custom output stem
+# Dump a single map format (json | mermaid | dot | svg | pdf) or custom output stem
 ./nettopo.sh map --format mermaid
+./nettopo.sh map --format pdf
 ./nettopo.sh map --format all -o campus
 
 # Rebuild the Docker image or run the containerized test suite

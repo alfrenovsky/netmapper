@@ -7,8 +7,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 ## 1. Project Architecture & Components
 
 ### `nettopo` Service (`docker-compose.yml`, `build/nettopo/Dockerfile`)
-- **Containerized Execution**: All builds, runtime SNMP discovery, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python or host `net-snmp` tooling.
-- **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`) and Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`).
+- **Containerized Execution**: All builds, runtime SNMP discovery, Graphviz compilation, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python, host `net-snmp`, or host Graphviz tooling.
+- **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`), Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`), and `graphviz` (`dot`) + `fonts-liberation`.
 - **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo` (default UID/GID `1000:1000`, overridden at runtime via `--user "$(id -u):$(id -g)"` in `nettopo.sh` so files dumped to `/app/data` match host ownership).
 - **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention, `NETTOPO_DATA_DIR=/app/data`) for direct in-container output dumps and loads optional `./project.env` (`required: false`) via `env_file`.
 
@@ -31,7 +31,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/map_formatters.py`, `src/nettopo/cli.py`)
 - Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `--data-dir`, `--no-save`, `-o/--output` (relative names resolve inside `/app/data`), and `--debug`. By default it dumps `<host>_macs.{txt,json,csv}` directly inside `/app/data` (`./data/nettopo`).
-- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,all}`, `--max-depth`, `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot}` (and optional `devices/<device>_macs.json`) inside `/app/data`.
+- Entrypoint `nettopo map` supports `--format {table,json,mermaid,dot,svg,pdf,all}`, `--max-depth`, `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json`) inside `/app/data`.
 
 ---
 
@@ -50,7 +50,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 ├── pyproject.toml             # uv / hatchling package metadata & pytest configuration
 ├── build/
 │   └── nettopo/
-│       └── Dockerfile         # Multi-layer Python 3.13 + uv + net-snmp container image
+│       └── Dockerfile         # Multi-layer Python 3.13 + uv + net-snmp + Graphviz container image
 ├── src/
 │   └── nettopo/
 │       ├── __init__.py        # Package version
@@ -60,7 +60,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │       ├── discovery.py       # Auto-detect port-to-MAC discovery and ARP correlation
 │       ├── topology.py        # Multi-device SNMP crawler and FDB link-inference engine
 │       ├── formatters.py      # Single-device table, summary, JSON, and CSV formatters
-│       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, and Graphviz DOT formatters
+│       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, DOT & SVG/PDF compiler
 │       └── cli.py             # argparse CLI (`nettopo macs`, `nettopo map`)
 ├── tests/                     # pytest unit test suite (executed inside the container)
 │   ├── __init__.py

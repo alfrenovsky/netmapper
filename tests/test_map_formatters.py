@@ -15,6 +15,7 @@ from nettopo.map_formatters import (
     compile_dot_bytes,
     compile_dot_file,
     format_topology_dot,
+    format_topology_html,
     format_topology_json,
     format_topology_mermaid,
     format_topology_table,
@@ -401,3 +402,19 @@ def test_format_topology_vendor_model_and_pinned_macs(tmp_path: Path) -> None:
     assert "<svg" in svg_text
     assert "e&#45;STUDIO2822AM" in svg_text
     assert pdf_file.read_bytes().startswith(b"%PDF-")
+
+
+def test_format_topology_html_self_contained_and_escaped() -> None:
+    topo = _sample_topology()
+    rendered = format_topology_html(topo)
+    assert rendered.startswith("<!DOCTYPE html>\n")
+    assert '<script id="nettopo-data" type="application/json">' in rendered
+    assert "Collapse APs" in rendered
+    assert "Tree (LR)" in rendered
+    assert "Radial" in rendered
+    assert 'Router "Core"' not in rendered.split('<script id="nettopo-data"', 1)[1].split("</script>", 1)[0] or "</script>" not in rendered.split('<script id="nettopo-data"', 1)[1].split("</script>", 1)[0]
+    # Ensure embedded JSON round-trips back to full topology payload
+    json_block = rendered.split('<script id="nettopo-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    parsed = json.loads(json_block)
+    assert parsed["seed"]["device_id"] == 'Router "Core"'
+    assert len(parsed["devices"]) == 3

@@ -10,6 +10,7 @@ from typing import Literal
 
 from nettopo.discovery import natural_sort_key
 from nettopo.formatters import _render_grid, _single_line
+from nettopo.html_formatter import format_topology_html
 from nettopo.topology import CrawledDevice, PinnedMac, TopologyMap
 from nettopo.vendors import format_vendor_model
 

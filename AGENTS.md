@@ -1,13 +1,114 @@
 # Agent Guidelines for nettopo
 
-> Architecture, directory structure, configuration, and operational workflows will be documented here as the project develops.
+Containerized SNMP network topology and per-port MAC address discovery CLI running inside Docker Compose containers.
 
 ---
 
-## Development & Contribution Guidelines for AI Agents
+## 1. Project Architecture & Components
+
+### `nettopo` Service (`docker-compose.yml`, `build/nettopo/Dockerfile`)
+- **Containerized Execution**: All builds, runtime SNMP discovery, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python or host `net-snmp` tooling.
+- **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`) and Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`).
+- **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo`.
+- **Volumes & Environment**: Mounts `./data:/app/data` for exported outputs and loads optional `./project.env` (`required: false`) via `env_file`.
+
+### SNMP Transport & Security (`src/nettopo/snmp.py`)
+- **Credentials Isolation**: Writes SNMPv2c/v3 credentials to an ephemeral `0o600` `snmp.conf` inside a `0o700` `TemporaryDirectory` passed via `SNMPCONFPATH` so secrets never appear in `argv` or `ps` output.
+- **Deterministic Numeric Parsing**: Invokes `snmpbulkwalk` / `snmpwalk` / `snmpget` with `-m "" -O0ent` (and `-O0entx` on MAC-valued OIDs so printable-ASCII 6-byte MACs parse unambiguously as hex).
+
+### Auto-Detect MIB Discovery & Correlation (`src/nettopo/mibs.py`, `src/nettopo/discovery.py`)
+- **System & Interface Inventory**: Queries `SNMPv2-MIB` (`sysDescr`, `sysObjectID`, `sysName`) and `IF-MIB` (`ifName`, `ifDescr`, `ifAlias`, `ifOperStatus`, `ifPhysAddress`).
+- **L2 Forwarding Tables**: Resolves `BRIDGE-MIB::dot1dBasePortIfIndex` (`bridgePort -> ifIndex`) and probes:
+  1. `Q-BRIDGE-MIB` (`dot1qTpFdbPort`, `dot1qTpFdbStatus`, `dot1qVlanFdbId`)
+  2. `BRIDGE-MIB` (`dot1dTpFdbPort`, `dot1dTpFdbStatus`)
+  3. Cisco per-VLAN fallback via `CISCO-VTP-MIB::vtpVlanState` (using `community@vlan` for v2c or context `vlan-<vlan>` for v3 when `sysObjectID` is under `.1.3.6.1.4.1.9.` and Q-BRIDGE is empty).
+- **L3 ARP / Neighbor Cache**: Queries `IP-MIB::ipNetToPhysicalPhysAddress` (IPv4 & IPv6) with fallback to `ipNetToMediaPhysAddress` (IPv4) to enrich L2 MACs with IPs and discover neighbor MACs on routed interfaces.
+- **Correlation Modes (`--source`)**: `auto` (L2 FDB where present + ARP on interfaces without L2 FDB), `bridge`, `arp`, and `all`.
+
+### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/cli.py`)
+- Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `-o/--output`, and `--debug`.
+
+---
+
+## 2. Directory Structure
+
+```text
+.
+├── .dockerignore              # Excludes .git, *.env, data/, caches from Docker build context
+├── .gitignore                 # Excludes *.env, data/, Python caches (preserves *.env.sample & build/)
+├── AGENTS.md                  # Architecture, workflows, and agent contribution guidelines
+├── docker-compose.yml         # Primary Compose service definition (loads project.env)
+├── project.env                # Active target & SNMP credentials (git-ignored, never committed)
+├── project.env.sample         # Committed environment template with generic placeholders
+├── pyproject.toml             # uv / hatchling package metadata & pytest configuration
+├── build/
+│   └── nettopo/
+│       └── Dockerfile         # Multi-layer Python 3.13 + uv + net-snmp container image
+├── src/
+│   └── nettopo/
+│       ├── __init__.py        # Package version
+│       ├── config.py          # Environment, explicit --env-file, and CLI override loader
+│       ├── snmp.py            # net-snmp subprocess wrapper with 0600 temporary config
+│       ├── mibs.py            # OID constants and MIB parsers
+│       ├── discovery.py       # Auto-detect port-to-MAC discovery and ARP correlation
+│       ├── formatters.py      # Table, summary, JSON, and CSV formatters
+│       └── cli.py             # argparse CLI (`nettopo macs`)
+├── tests/                     # pytest unit test suite (executed inside the container)
+│   ├── __init__.py
+│   ├── test_config.py
+│   ├── test_snmp.py
+│   ├── test_mibs.py
+│   ├── test_discovery.py
+│   └── test_formatters.py
+└── data/                      # Git-ignored host bind mount mapped to /app/data
+```
+
+---
+
+## 3. Configuration (`project.env`)
+
+Configuration uses **`project.env`** (never `.env`). Copy `project.env.sample` to `project.env` before running against a live device.
+
+- **Target & Transport**:
+  - `NETTOPO_HOST`: Target router/switch hostname or IP.
+  - `NETTOPO_SNMP_PORT`: UDP port (default: `161`).
+  - `NETTOPO_SNMP_VERSION`: `2c` or `3` (default: `2c`).
+  - `NETTOPO_SNMP_TIMEOUT`, `NETTOPO_SNMP_RETRIES`, `NETTOPO_SNMP_MAX_REPETITIONS`, `NETTOPO_SNMP_WALK_MODE` (`bulk` or `next`).
+- **SNMPv2c**: `NETTOPO_SNMP_COMMUNITY`.
+- **SNMPv3**: `NETTOPO_SNMP_V3_USER`, `NETTOPO_SNMP_V3_LEVEL` (`noAuthNoPriv`, `authNoPriv`, `authPriv`), `NETTOPO_SNMP_V3_AUTH_PROTOCOL`, `NETTOPO_SNMP_V3_AUTH_PASS`, `NETTOPO_SNMP_V3_PRIV_PROTOCOL`, `NETTOPO_SNMP_V3_PRIV_PASS`, `NETTOPO_SNMP_V3_CONTEXT`.
+- **Precedence**: CLI flags > container environment (`project.env`) > explicit `--env-file` > defaults.
+
+---
+
+## 4. Key Commands & Operational Workflows
+
+```bash
+# 1. Create local configuration (git-ignored)
+cp project.env.sample project.env
+
+# 2. Build container image
+docker compose build
+
+# 3. Discover MAC addresses per port
+docker compose run --rm nettopo macs
+docker compose run --rm nettopo macs --summary
+docker compose run --rm nettopo macs --source auto --debug
+
+# 4. Export JSON or CSV into ./data/
+docker compose run --rm -T nettopo macs --format json > data/macs.json
+docker compose run --rm -T nettopo macs --format csv  > data/macs.csv
+
+# 5. Run test suite inside the container
+docker compose run --rm --entrypoint pytest nettopo -v
+```
+
+---
+
+## 5. Development & Contribution Guidelines for AI Agents
 
 1. **Plan Mode First (Only Execute When Ordered)**: Always operate in planning mode first. Present a structured plan, design, or proposed changes for user review. Do NOT execute changes, edit files, or apply configuration modifications until explicitly confirmed or ordered by the user.
 2. **ALWAYS Make Atomic Commits**: Strictly **one feature or fix per commit**. Whenever a feature or fix is implemented and verified, commit it immediately rather than bundling multiple features or fixes into a single commit.
-3. **Preserve Environment Flexibility & Secret Hygiene**: Do not hardcode credentials, tokens, hosts, or environment-specific settings. Use environment variables (`.env` with committed `.env.sample` templates) and never commit `.env` files, secrets, or local runtime data to git.
-4. **Linting & Code Integrity**: Preserve all comments, configuration templates, and licensing headers when modifying files. Verify changes before committing.
-5. **Keep Documentation in Sync**: Update this `AGENTS.md` as project architecture, configuration, and workflows are added or changed.
+3. **Docker Compose Only**: Everything (builds, execution, linting, and tests) MUST run inside Docker Compose containers using BuildKit cache mounts. Do NOT install project dependencies or run project tooling directly on the host.
+4. **Preserve Environment Flexibility & Secret Hygiene**: Do not hardcode credentials, tokens, hosts, or environment-specific settings. Use **`project.env`** with committed **`project.env.sample`** templates (never `.env`), and ensure `*.env` and `data/` remain excluded in both `.gitignore` and `.dockerignore`.
+5. **Linting & Code Integrity**: Preserve all comments, configuration templates, and licensing headers when modifying files. Verify changes inside the container before committing.
+6. **Keep Documentation in Sync**: Update this `AGENTS.md` as project architecture, configuration, and workflows are added or changed.

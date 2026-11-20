@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import pytest
+
 from nettopo.config import SnmpConfig
 from nettopo.mibs import (
     OID_DOT1D_BASE_BRIDGE_ADDRESS,
@@ -35,7 +37,7 @@ from nettopo.mibs import (
     OID_SYS_OBJECT_ID,
 )
 from nettopo.snmp import SnmpTimeoutError, SnmpVarBind
-from nettopo.topology import crawl_topology
+from nettopo.topology import crawl_topology, parse_mac_spec
 
 
 def _mac_to_oid_suffix(mac: str) -> str:
@@ -285,6 +287,10 @@ def test_multihop_swos_chain_and_arp_enrichment_no_shortcuts() -> None:
         "SW-EDGE-3",
     ]
     assert [d.role for d in topo.devices] == ["router", "switch", "switch", "switch"]
+    assert topo.devices[0].vendor == "MikroTik"
+    assert topo.devices[0].model == "RB1100x4"
+    assert topo.devices[1].vendor == "MikroTik"
+    assert topo.devices[1].model == "CSS326-24G-2S+"
 
     # Exact linear chain without transitive Router -> SW2 or Router -> SW3 shortcuts
     link_tuples = {
@@ -738,3 +744,203 @@ def test_crawl_retries_transient_timeout_and_skips_mtxr_on_swos() -> None:
     assert sw_configs[-1].timeout >= 5.0
     assert sw_configs[-1].max_repetitions <= 10
     assert OID_MTXR_NEIGHBOR_MAC not in sw_walked_oids
+
+
+def test_locate_pinned_macs_leaf_over_trunk_snmp_enrichment_matched_and_not_found() -> None:
+    assert parse_mac_spec("00:80:91:00:00:01=Toshiba-OO") == (
+        "00:80:91:00:00:01",
+        "Toshiba-OO",
+    )
+    assert parse_mac_spec("00-80-91-00-00-01") == ("00:80:91:00:00:01", None)
+    assert parse_mac_spec("0080.9100.0001") == ("00:80:91:00:00:01", None)
+    assert parse_mac_spec("008091000001 = Printer ") == (
+        "00:80:91:00:00:01",
+        "Printer",
+    )
+    with pytest.raises(ValueError, match="Invalid MAC"):
+        parse_mac_spec("not-a-mac")
+
+    rtr_mac = "74:4d:28:c1:57:72"
+    sw1_mac = "18:fd:74:56:a6:55"
+    sw2_mac = "18:fd:74:56:8a:7d"
+    printer_mac = "00:80:91:00:00:01"
+    extra_host_mac = "aa:bb:cc:dd:ee:01"
+    unseen_mac = "00:00:74:00:00:02"
+
+    router_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "MainRouter"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+            OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+            ),
+        },
+        "walks": {
+            OID_IF_NAME: [
+                SnmpVarBind(f"{OID_IF_NAME}.9", "STRING", "ether9_LAN"),
+                SnmpVarBind(f"{OID_IF_NAME}.20", "STRING", "BR_LAN"),
+            ],
+            OID_IF_TYPE: [
+                SnmpVarBind(f"{OID_IF_TYPE}.9", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_IF_TYPE}.20", "INTEGER", "209"),
+            ],
+            OID_IF_OPER_STATUS: [
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.9", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.20", "INTEGER", "1"),
+            ],
+            OID_IF_PHYS_ADDRESS: [
+                SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.9", "Hex-STRING", _mac_to_hex(rtr_mac)),
+            ],
+            OID_DOT1D_BASE_PORT_IFINDEX: [
+                SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.9", "INTEGER", "9"),
+            ],
+            # Router trunk sees printer_mac with only 2 MACs (fewer than SW1 leaf port!),
+            # to verify trunk exclusion still pins onto SW1 leaf Port2_TOSHIBA.
+            OID_DOT1Q_TP_FDB_PORT: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw1_mac)}", "INTEGER", "9"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(printer_mac)}", "INTEGER", "9"),
+            ],
+            OID_DOT1Q_TP_FDB_STATUS: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw1_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(printer_mac)}", "INTEGER", "3"),
+            ],
+            OID_IP_NET_TO_MEDIA_PHYS: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.20.10.0.2.20", "Hex-STRING", _mac_to_hex(printer_mac)),
+            ],
+            OID_IP_NET_TO_MEDIA_TYPE: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.20.10.0.2.20", "INTEGER", "3"),
+            ],
+            OID_MTXR_NEIGHBOR_IP: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.0.2"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.2", "IpAddress", "10.0.0.3"),
+            ],
+            OID_MTXR_NEIGHBOR_MAC: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(sw1_mac)),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.2", "Hex-STRING", _mac_to_hex(sw2_mac)),
+            ],
+            OID_MTXR_NEIGHBOR_IDENTITY: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "SW-1"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.2", "STRING", "SW-2"),
+            ],
+            OID_MTXR_NEIGHBOR_IFINDEX: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "9"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.2", "INTEGER", "9"),
+            ],
+        },
+    }
+    sw1 = _make_swos_device(
+        name="SW-1",
+        chassis_mac=sw1_mac,
+        ports={
+            2: ("Port2_TOSHIBA", "18:fd:74:56:a6:56"),
+            23: ("Port23", "18:fd:74:56:a6:6d"),
+        },
+        fdb=[
+            (23, rtr_mac),
+            (2, printer_mac),
+            (2, extra_host_mac),
+            (2, "00:11:22:33:44:01"),
+            (2, "00:11:22:33:44:02"),
+        ],
+    )
+    sw2 = _make_swos_device(
+        name="SW-2",
+        chassis_mac=sw2_mac,
+        ports={1: ("SFP1", "18:fd:74:56:8a:7e")},
+        fdb=[(1, rtr_mac)],
+    )
+    # Printer SNMP responder on 10.0.2.20
+    printer_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "TOSHIBA e-STUDIO2822AM"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "TOSHIBA e-STUDIO2822AM"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.1129.2.3.74.1"),
+        },
+        "walks": {},
+    }
+
+    devices_by_host = {
+        "10.0.0.1": router_dev,
+        "10.0.0.2": sw1,
+        "10.0.0.3": sw2,
+        "10.0.2.20": printer_dev,
+    }
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        target_macs=[
+            parse_mac_spec(printer_mac),
+            parse_mac_spec(f"{sw1_mac}=Core-Uplink-SW"),
+            parse_mac_spec(f"{unseen_mac}=Missing-Ricoh"),
+        ],
+    )
+
+    assert len(topo.pinned_macs) == 3
+    pin_printer, pin_sw1, pin_missing = topo.pinned_macs
+
+    assert pin_printer.mac == printer_mac
+    assert pin_printer.label == "TOSHIBA e-STUDIO2822AM"
+    assert pin_printer.vendor == "Toshiba"
+    assert pin_printer.model == "e-STUDIO2822AM"
+    assert pin_printer.ips == ("10.0.2.20",)
+    assert pin_printer.attached_device_id == "SW-1"
+    assert pin_printer.attached_port == "Port2_TOSHIBA"
+    assert pin_printer.matched_device_id is None
+    assert pin_printer.source == "bridge"
+
+    assert pin_sw1.mac == sw1_mac
+    assert pin_sw1.label == "Core-Uplink-SW"
+    assert pin_sw1.matched_device_id == "SW-1"
+    assert pin_sw1.attached_device_id == "SW-1"
+    assert pin_sw1.attached_port is None
+    assert pin_sw1.vendor == "MikroTik"
+    assert pin_sw1.model == "CSS326-24G-2S+"
+
+    assert pin_missing.mac == unseen_mac
+    assert pin_missing.label == "Missing-Ricoh"
+    assert pin_missing.attached_device_id is None
+    assert pin_missing.vendor is not None
+    assert "ricoh" in pin_missing.vendor.lower()
+
+    # Also test unmanaged segment pinning when observed on unmanaged-segment ports
+    from nettopo.topology import TopologyLink, UnmanagedSegment, locate_pinned_macs
+
+    host_on_unmanaged = "00:11:22:33:44:99"
+    sw_a_mac = "aa:00:00:00:00:02"
+    sw_b_mac = "aa:00:00:00:00:03"
+    devices_unm = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(
+            c,
+            {
+                "10.0.0.1": {
+                    "scalars": router_dev["scalars"],
+                    "walks": {
+                        OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.6", "STRING", "ether6")],
+                        OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.6", "INTEGER", "1")],
+                        OID_DOT1D_BASE_PORT_IFINDEX: [
+                            SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.6", "INTEGER", "6")
+                        ],
+                        OID_DOT1Q_TP_FDB_PORT: [
+                            SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(host_on_unmanaged)}", "INTEGER", "6"),
+                        ],
+                        OID_DOT1Q_TP_FDB_STATUS: [
+                            SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(host_on_unmanaged)}", "INTEGER", "3"),
+                        ],
+                    },
+                }
+            },
+        ),
+    ).devices
+    seg = UnmanagedSegment(segment_id="unmanaged-1", members=(("MainRouter", "ether6"), ("SW-X", "Port1")))
+    unm_pins = locate_pinned_macs(
+        devices_unm,
+        (TopologyLink("MainRouter", "ether6", "unmanaged-1", "-", "unmanaged"),),
+        (seg,),
+        [(host_on_unmanaged, "Hub-Host")],
+    )
+    assert len(unm_pins) == 1
+    assert unm_pins[0].attached_device_id == "unmanaged-1"
+    assert unm_pins[0].attached_port == "-"

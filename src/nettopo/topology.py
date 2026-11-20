@@ -41,6 +41,8 @@ from nettopo.mibs import (
     OID_MTXR_NEIGHBOR_MAC,
     OID_MTXR_NEIGHBOR_PLATFORM,
     OID_MTXR_NEIGHBOR_VERSION,
+    OID_SYS_DESCR,
+    OID_SYS_NAME,
     OID_SYS_OBJECT_ID,
     NeighborEntry,
     normalize_mac,
@@ -49,6 +51,7 @@ from nettopo.mibs import (
     parse_mikrotik_neighbors,
 )
 from nettopo.snmp import NetSnmpClient, SnmpError, SnmpTimeoutError
+from nettopo.vendors import resolve_device_vendor_model
 
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
 
@@ -74,6 +77,24 @@ class CrawledDevice:
     discovery: DiscoveryResult
     neighbors: tuple[NeighborEntry, ...]
     depth: int
+    vendor: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True)
+class PinnedMac:
+    """User-specified MAC endpoint resolved and pinned onto the topology."""
+
+    mac: str
+    label: str | None
+    vendor: str | None
+    model: str | None
+    ips: tuple[str, ...]
+    vlan: int | None
+    attached_device_id: str | None
+    attached_port: str | None
+    matched_device_id: str | None
+    source: str | None
 
 
 @dataclass(frozen=True)
@@ -119,6 +140,7 @@ class TopologyMap:
     links: tuple[TopologyLink, ...]
     unmanaged_segments: tuple[UnmanagedSegment, ...]
     unreachable: tuple[UnreachableNeighbor, ...]
+    pinned_macs: tuple[PinnedMac, ...] = ()
 
 
 def _is_pollable_ip(value: str | None) -> bool:
@@ -306,6 +328,12 @@ def _poll_single_device(
     )
     role = classify_device_role(discovery, is_seed=is_seed)
     base_name = discovery.device.sys_name or host
+    macs_for_vendor = ([chassis_mac] if chassis_mac else []) + sorted(own_macs_set)
+    vendor, model = resolve_device_vendor_model(
+        sys_object_id=discovery.device.sys_object_id,
+        sys_descr=discovery.device.sys_descr,
+        macs=macs_for_vendor,
+    )
 
     return CrawledDevice(
         device_id=base_name,
@@ -317,6 +345,8 @@ def _poll_single_device(
         discovery=discovery,
         neighbors=resolved_neighbors,
         depth=depth,
+        vendor=vendor,
+        model=model,
     )
 
 
@@ -737,11 +767,228 @@ def _debug_log(enabled: bool, stderr: TextIO, message: str) -> None:
         print(f"[debug] {message}", file=stderr)
 
 
+def parse_mac_spec(raw: str) -> tuple[str, str | None]:
+    """Parse ``MAC`` or ``MAC=LABEL`` into a normalized MAC and optional label."""
+    if "=" in raw:
+        raw_mac, raw_label = raw.split("=", 1)
+        label = raw_label.strip() or None
+    else:
+        raw_mac = raw
+        label = None
+    mac = normalize_mac(raw_mac)
+    if mac is None:
+        raise ValueError(f"Invalid MAC address: {raw_mac.strip()!r}")
+    return mac, label
+
+
+def _probe_endpoint_snmp_identity(
+    ips: Sequence[str],
+    base_config: SnmpConfig,
+    factory: ClientFactory,
+) -> tuple[str | None, str | None, str | None]:
+    for ip in sorted(ips, key=lambda addr: (1 if ":" in addr else 0, addr)):
+        if not _is_pollable_ip(ip):
+            continue
+        client = factory(base_config.with_overrides(host=ip, timeout=1.0, retries=0))
+        try:
+            vbs = client.get([OID_SYS_NAME, OID_SYS_DESCR, OID_SYS_OBJECT_ID])
+        except SnmpError:
+            continue
+        by_oid = {vb.oid: vb.value.strip() for vb in vbs}
+        sys_name = by_oid.get(OID_SYS_NAME) or None
+        sys_descr = by_oid.get(OID_SYS_DESCR) or None
+        sys_oid = by_oid.get(OID_SYS_OBJECT_ID) or None
+        if sys_name or sys_descr or sys_oid:
+            return sys_name, sys_descr, sys_oid
+    return None, None, None
+
+
+def locate_pinned_macs(
+    devices: Sequence[CrawledDevice],
+    links: Sequence[TopologyLink],
+    unmanaged_segments: Sequence[UnmanagedSegment],
+    mac_specs: Sequence[tuple[str, str | None]],
+    *,
+    base_config: SnmpConfig | None = None,
+    client_factory: ClientFactory | None = None,
+) -> tuple[PinnedMac, ...]:
+    """Locate target MAC endpoints at their most-specific access port or device."""
+    if not mac_specs:
+        return ()
+
+    merged_specs: dict[str, str | None] = {}
+    for raw_mac, label in mac_specs:
+        norm = normalize_mac(raw_mac)
+        if norm is None:
+            continue
+        cleaned_label = label.strip() if label else None
+        if norm not in merged_specs:
+            merged_specs[norm] = cleaned_label
+        elif merged_specs[norm] is None and cleaned_label is not None:
+            merged_specs[norm] = cleaned_label
+
+    if not merged_specs:
+        return ()
+
+    mac_to_device_exact: dict[str, CrawledDevice] = {}
+    for dev in devices:
+        for own_mac in dev.own_macs:
+            mac_to_device_exact.setdefault(own_mac, dev)
+    for dev in devices:
+        if dev.chassis_mac:
+            mac_to_device_exact[dev.chassis_mac] = dev
+
+    nbr_by_mac: dict[str, NeighborEntry] = {}
+    for dev in devices:
+        for nbr in dev.neighbors:
+            if nbr.remote_mac:
+                nbr_by_mac.setdefault(nbr.remote_mac, nbr)
+
+    p2p_peer: dict[tuple[str, str], tuple[str, str]] = {}
+    for lnk in links:
+        if lnk.method == "unmanaged":
+            continue
+        p2p_peer[(lnk.src_device_id, lnk.src_port)] = (lnk.dst_device_id, lnk.dst_port)
+        p2p_peer[(lnk.dst_device_id, lnk.dst_port)] = (lnk.src_device_id, lnk.src_port)
+
+    unmanaged_port_seg: dict[tuple[str, str], str] = {}
+    for seg in unmanaged_segments:
+        for ep in seg.members:
+            unmanaged_port_seg[ep] = seg.segment_id
+
+    pinned: list[PinnedMac] = []
+    for mac, explicit_label in merged_specs.items():
+        matched_dev = mac_to_device_exact.get(mac)
+        if matched_dev is not None:
+            pinned.append(
+                PinnedMac(
+                    mac=mac,
+                    label=explicit_label or matched_dev.device_id,
+                    vendor=matched_dev.vendor,
+                    model=matched_dev.model,
+                    ips=matched_dev.all_ips,
+                    vlan=None,
+                    attached_device_id=matched_dev.device_id,
+                    attached_port=None,
+                    matched_device_id=matched_dev.device_id,
+                    source="self",
+                )
+            )
+            continue
+
+        obs: list[tuple[CrawledDevice, PortMacs, MacEntry]] = []
+        seen_ports_by_dev: dict[str, set[str]] = defaultdict(set)
+        ips_set: set[str] = set()
+        for dev in devices:
+            for port in dev.discovery.ports:
+                for entry in port.entries:
+                    if entry.mac != mac:
+                        continue
+                    obs.append((dev, port, entry))
+                    seen_ports_by_dev[dev.device_id].add(port.interface.name)
+                    ips_set.update(entry.ips)
+
+        nbr = nbr_by_mac.get(mac)
+        if nbr and nbr.remote_ip and _is_pollable_ip(nbr.remote_ip):
+            ips_set.add(nbr.remote_ip)
+        all_ips = tuple(sorted(ips_set))
+
+        if obs:
+            best_item: tuple[
+                tuple[int, int, int, str, tuple[tuple[int, int | str], ...]],
+                CrawledDevice,
+                PortMacs,
+                MacEntry,
+                int,
+            ] | None = None
+            for dev, port, entry in obs:
+                ep = (dev.device_id, port.interface.name)
+                is_svi = port.interface.if_type in _BRIDGE_SVI_IF_TYPES
+                is_l2 = entry.source in _L2_SOURCES
+                if ep in unmanaged_port_seg:
+                    rank = 2
+                elif ep in p2p_peer:
+                    peer_dev, peer_port = p2p_peer[ep]
+                    peer_ports = seen_ports_by_dev.get(peer_dev, set()) - {peer_port}
+                    rank = 5 if peer_ports else 3
+                elif is_svi:
+                    rank = 4
+                elif is_l2:
+                    rank = 0
+                else:
+                    rank = 1
+
+                score = (
+                    rank,
+                    port.mac_count,
+                    -dev.depth,
+                    dev.device_id,
+                    natural_sort_key(port.interface.name),
+                )
+                if best_item is None or score < best_item[0]:
+                    best_item = (score, dev, port, entry, rank)
+
+            assert best_item is not None
+            _, best_dev, best_port, best_entry, best_rank = best_item
+            if best_rank == 2:
+                attached_device_id = unmanaged_port_seg[
+                    (best_dev.device_id, best_port.interface.name)
+                ]
+                attached_port = "-"
+            else:
+                attached_device_id = best_dev.device_id
+                attached_port = best_port.interface.name
+            vlan = best_entry.vlan
+            source = best_entry.source
+        else:
+            attached_device_id = None
+            attached_port = None
+            vlan = None
+            source = None
+
+        sys_name: str | None = None
+        sys_descr: str | None = None
+        sys_oid: str | None = None
+        if base_config is not None and client_factory is not None and all_ips:
+            sys_name, sys_descr, sys_oid = _probe_endpoint_snmp_identity(
+                all_ips, base_config, client_factory
+            )
+
+        if not sys_descr and nbr and nbr.remote_platform:
+            sys_descr = nbr.remote_platform
+        if not sys_name and nbr and nbr.remote_name:
+            sys_name = nbr.remote_name
+
+        vendor, model = resolve_device_vendor_model(
+            sys_object_id=sys_oid, sys_descr=sys_descr, macs=(mac,)
+        )
+        effective_label = explicit_label or (
+            sys_name if sys_name and sys_name.lower() != mac else None
+        )
+        pinned.append(
+            PinnedMac(
+                mac=mac,
+                label=effective_label,
+                vendor=vendor,
+                model=model,
+                ips=all_ips,
+                vlan=vlan,
+                attached_device_id=attached_device_id,
+                attached_port=attached_port,
+                matched_device_id=None,
+                source=source,
+            )
+        )
+
+    return tuple(pinned)
+
+
 def crawl_topology(
     base_config: SnmpConfig,
     *,
     client_factory: ClientFactory | None = None,
     extra_seeds: Sequence[str] = (),
+    target_macs: Sequence[tuple[str, str | None]] = (),
     max_depth: int = 4,
     max_devices: int = 100,
     workers: int = 4,
@@ -810,6 +1057,8 @@ def crawl_topology(
                 all_ips=merged_ips,
                 chassis_mac=prev.chassis_mac or dev.chassis_mac,
                 own_macs=merged_macs,
+                vendor=prev.vendor or dev.vendor,
+                model=prev.model or dev.model,
             )
             for ip in merged_ips:
                 ip_to_idx[ip] = existing_idx
@@ -1116,6 +1365,18 @@ def crawl_topology(
     links, segments, refined_unreachable = infer_topology_links(
         sorted_devices, all_unreachable
     )
+    pinned_macs = (
+        locate_pinned_macs(
+            sorted_devices,
+            links,
+            segments,
+            target_macs,
+            base_config=base_config,
+            client_factory=factory,
+        )
+        if target_macs
+        else ()
+    )
 
     return TopologyMap(
         seed_host=base_config.host,
@@ -1124,4 +1385,5 @@ def crawl_topology(
         links=links,
         unmanaged_segments=segments,
         unreachable=refined_unreachable,
+        pinned_macs=pinned_macs,
     )

@@ -15,6 +15,7 @@ from nettopo.mibs import (
     OID_IF_NAME,
     OID_IF_OPER_STATUS,
     OID_IF_PHYS_ADDRESS,
+    OID_IF_TYPE,
     OID_IP_NET_TO_MEDIA_PHYS,
     OID_IP_NET_TO_MEDIA_TYPE,
     OID_LLDP_LOC_PORT_DESC,
@@ -436,3 +437,199 @@ def test_unmanaged_segment_detection_and_duplicate_name_disambiguation() -> None
     )
     assert all(d.role != "ap" for d in topo_sw_only.devices)
     assert "AP-1" not in {d.device_id for d in topo_sw_only.devices}
+
+
+def test_capsman_virtual_iftype_does_not_merge_ap_into_router() -> None:
+    rtr_mac = "74:4d:28:c1:57:72"
+    sw_mac = "74:4d:28:ff:9d:a7"
+    ap_mac = "e4:8d:8c:72:be:d8"
+
+    router_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "MainRouter"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+            OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+            ),
+        },
+        "walks": {
+            OID_IF_NAME: [
+                SnmpVarBind(f"{OID_IF_NAME}.2", "STRING", "ether2_LAB_A"),
+                SnmpVarBind(f"{OID_IF_NAME}.1572", "STRING", "cap-LAB-A"),
+            ],
+            OID_IF_TYPE: [
+                SnmpVarBind(f"{OID_IF_TYPE}.2", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_IF_TYPE}.1572", "INTEGER", "1"),  # CAPsMAN virtual
+            ],
+            OID_IF_OPER_STATUS: [
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.2", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.1572", "INTEGER", "1"),
+            ],
+            OID_IF_PHYS_ADDRESS: [
+                SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.2", "Hex-STRING", _mac_to_hex(rtr_mac)),
+                SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.1572", "Hex-STRING", _mac_to_hex(ap_mac)),
+            ],
+            OID_DOT1D_BASE_PORT_IFINDEX: [
+                SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.2", "INTEGER", "2"),
+            ],
+            OID_DOT1Q_TP_FDB_PORT: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw_mac)}", "INTEGER", "2"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(ap_mac)}", "INTEGER", "2"),
+            ],
+            OID_DOT1Q_TP_FDB_STATUS: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(ap_mac)}", "INTEGER", "3"),
+            ],
+            OID_MTXR_NEIGHBOR_IP: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.65.1.253"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.2", "IpAddress", "10.65.1.21"),
+            ],
+            OID_MTXR_NEIGHBOR_MAC: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(sw_mac)),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.2", "Hex-STRING", _mac_to_hex(ap_mac)),
+            ],
+            OID_MTXR_NEIGHBOR_IDENTITY: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "LabSwitch"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.2", "STRING", "AP-LAB-A"),
+            ],
+            OID_MTXR_NEIGHBOR_IFINDEX: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "2"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.2", "INTEGER", "2"),
+            ],
+        },
+    }
+
+    sw_a = _make_swos_device(
+        name="LabSwitch",
+        chassis_mac=sw_mac,
+        ports={21: ("Port21", "74:4d:28:ff:9d:bb"), 23: ("Port23", "74:4d:28:ff:9d:bd")},
+        fdb=[(23, rtr_mac), (21, ap_mac)],
+    )
+    ap_a = _make_swos_device(
+        name="AP-LAB-A",
+        chassis_mac=ap_mac,
+        ports={1: ("ether1", ap_mac)},
+        fdb=[(1, rtr_mac), (1, sw_mac)],
+        descr="RouterOS RBwAPG-5HacT2HnD",
+    )
+    ap_a["scalars"][OID_SYS_OBJECT_ID] = SnmpVarBind(  # type: ignore[index]
+        OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"
+    )
+
+    devices_by_host = {
+        "10.65.1.1": router_dev,
+        "10.65.1.253": sw_a,
+        "10.65.1.21": ap_a,
+    }
+    cfg = SnmpConfig(host="10.65.1.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+    )
+
+    assert {d.device_id for d in topo.devices} == {
+        "MainRouter",
+        "LabSwitch",
+        "AP-LAB-A",
+    }
+    assert topo.unmanaged_segments == ()
+    link_tuples = {
+        (lnk.src_device_id, lnk.src_port, lnk.dst_device_id, lnk.dst_port)
+        for lnk in topo.links
+    }
+    assert link_tuples == {
+        ("AP-LAB-A", "ether1", "LabSwitch", "Port21"),
+        ("LabSwitch", "Port23", "MainRouter", "ether2_LAB_A"),
+    }
+
+
+def test_bridge_svi_arp_skipped_when_physical_port_sees_peer() -> None:
+    rtr_mac = "74:4d:28:c1:57:72"
+    cumulus_mac = "b8:69:f4:5e:9a:2c"
+    srv_mac = "04:f4:1c:86:e2:1d"
+
+    router_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "MainRouter"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+            OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+            ),
+        },
+        "walks": {
+            OID_IF_NAME: [
+                SnmpVarBind(f"{OID_IF_NAME}.11", "STRING", "ether11_SERVERS"),
+                SnmpVarBind(f"{OID_IF_NAME}.16", "STRING", "BR_Servers"),
+            ],
+            OID_IF_TYPE: [
+                SnmpVarBind(f"{OID_IF_TYPE}.11", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_IF_TYPE}.16", "INTEGER", "209"),
+            ],
+            OID_IF_OPER_STATUS: [
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.11", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.16", "INTEGER", "1"),
+            ],
+            OID_IF_PHYS_ADDRESS: [
+                SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.11", "Hex-STRING", _mac_to_hex(rtr_mac)),
+            ],
+            OID_IP_NET_TO_MEDIA_PHYS: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.16.10.0.2.10", "Hex-STRING", _mac_to_hex(cumulus_mac)),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.16.10.0.2.11", "Hex-STRING", _mac_to_hex(srv_mac)),
+            ],
+            OID_IP_NET_TO_MEDIA_TYPE: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.16.10.0.2.10", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.16.10.0.2.11", "INTEGER", "3"),
+            ],
+            OID_MTXR_NEIGHBOR_IP: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.2.10"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.2", "IpAddress", "10.0.2.11"),
+            ],
+            OID_MTXR_NEIGHBOR_MAC: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(cumulus_mac)),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.2", "Hex-STRING", _mac_to_hex(srv_mac)),
+            ],
+            OID_MTXR_NEIGHBOR_IDENTITY: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "SW-DIST-1"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.2", "STRING", "SW-DIST-2"),
+            ],
+            OID_MTXR_NEIGHBOR_IFINDEX: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "11"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.2", "INTEGER", "11"),
+            ],
+        },
+    }
+
+    sw_cumulus = _make_swos_device(
+        name="SW-DIST-1",
+        chassis_mac=cumulus_mac,
+        ports={17: ("Port17", "b8:69:f4:5e:9a:3c"), 25: ("SFP1", "b8:69:f4:5e:9a:44")},
+        fdb=[(17, rtr_mac), (25, srv_mac)],
+    )
+    sw_srv = _make_swos_device(
+        name="SW-DIST-2",
+        chassis_mac=srv_mac,
+        ports={24: ("SFP24", "04:f4:1c:86:e2:34")},
+        fdb=[(24, rtr_mac), (24, cumulus_mac)],
+    )
+
+    devices_by_host = {
+        "10.0.2.1": router_dev,
+        "10.0.2.10": sw_cumulus,
+        "10.0.2.11": sw_srv,
+    }
+    cfg = SnmpConfig(host="10.0.2.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+    )
+
+    link_tuples = {
+        (lnk.src_device_id, lnk.src_port, lnk.dst_device_id, lnk.dst_port)
+        for lnk in topo.links
+    }
+    assert link_tuples == {
+        ("MainRouter", "ether11_SERVERS", "SW-DIST-1", "Port17"),
+        ("SW-DIST-1", "SFP1", "SW-DIST-2", "SFP24"),
+    }

@@ -53,6 +53,8 @@ from nettopo.snmp import NetSnmpClient, SnmpError
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
 
 _L2_SOURCES = frozenset({"qbridge", "bridge", "cisco-vlan"})
+_LOCAL_IDENTITY_IF_TYPES = frozenset({6, 117, 135, 161, 209})
+_BRIDGE_SVI_IF_TYPES = frozenset({209})
 _SWITCH_KEYWORDS = ("swos", "crs", "css", "catalyst", "procurve", "switch")
 _AP_KEYWORDS = ("rbwap", "rb951", "rb952", "rb962", "hap", "cap", "uap", "access point")
 _ROUTER_KEYWORDS = ("routeros", "rb1100", "ccr", "vyos", "frr", "cisco ios")
@@ -288,7 +290,10 @@ def _poll_single_device(
     if chassis_mac:
         own_macs_set.add(chassis_mac)
     for port in discovery.ports:
-        if port.interface.phys_address:
+        if port.interface.phys_address and (
+            port.interface.if_type is None
+            or port.interface.if_type in _LOCAL_IDENTITY_IF_TYPES
+        ):
             own_macs_set.add(port.interface.phys_address)
 
     raw_neighbors = _poll_neighbors(
@@ -422,9 +427,15 @@ def _collect_observations(
 
     for dev in devices:
         u = dev.device_id
+        if_type_by_name = {
+            port.interface.name: port.interface.if_type
+            for port in dev.discovery.ports
+        }
         l2_seen_peers: set[str] = set()
         l2_ports_for_peer: dict[str, set[str]] = defaultdict(set)
         arp_ports_for_peer: dict[str, set[str]] = defaultdict(set)
+        nbr_phys_ports_for_peer: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        nbr_svi_ports_for_peer: dict[str, list[tuple[str, str]]] = defaultdict(list)
 
         for port in dev.discovery.ports:
             p_name = port.interface.name
@@ -437,18 +448,6 @@ def _collect_observations(
                     l2_ports_for_peer[peer].add(p_name)
                 else:
                     arp_ports_for_peer[peer].add(p_name)
-
-        for peer, ports in l2_ports_for_peer.items():
-            for p_name in ports:
-                port_devices[(u, p_name)].add(peer)
-                port_source_rank[(u, p_name)] = "fdb"
-
-        for peer, ports in arp_ports_for_peer.items():
-            if peer in l2_seen_peers:
-                continue
-            for p_name in ports:
-                port_devices[(u, p_name)].add(peer)
-                port_source_rank.setdefault((u, p_name), "arp")
 
         for nbr in dev.neighbors:
             peer = None
@@ -466,11 +465,44 @@ def _collect_observations(
                 if nbr.remote_port:
                     remote_port_hint.setdefault((u, peer), nbr.remote_port)
 
-            # Skip MNDP/LLDP bridge-interface aliases when L2 physical port already observed peer
-            if peer in l2_seen_peers and nbr.local_port_name not in l2_ports_for_peer[peer]:
+            if if_type_by_name.get(nbr.local_port_name) in _BRIDGE_SVI_IF_TYPES:
+                nbr_svi_ports_for_peer[peer].append((nbr.local_port_name, nbr.protocol))
+            else:
+                nbr_phys_ports_for_peer[peer].append((nbr.local_port_name, nbr.protocol))
+
+        for peer, ports in l2_ports_for_peer.items():
+            for p_name in ports:
+                port_devices[(u, p_name)].add(peer)
+                port_source_rank[(u, p_name)] = "fdb"
+
+        for peer, items in nbr_phys_ports_for_peer.items():
+            for p_name, proto in items:
+                if peer in l2_seen_peers and p_name not in l2_ports_for_peer[peer]:
+                    continue
+                port_devices[(u, p_name)].add(peer)
+                port_source_rank.setdefault((u, p_name), proto)
+
+        non_svi_seen_peers = l2_seen_peers | set(nbr_phys_ports_for_peer)
+
+        for peer, items in nbr_svi_ports_for_peer.items():
+            if peer in non_svi_seen_peers:
                 continue
-            port_devices[(u, nbr.local_port_name)].add(peer)
-            port_source_rank.setdefault((u, nbr.local_port_name), nbr.protocol)
+            for p_name, proto in items:
+                port_devices[(u, p_name)].add(peer)
+                port_source_rank.setdefault((u, p_name), proto)
+
+        for peer, ports in arp_ports_for_peer.items():
+            for p_name in ports:
+                if (
+                    peer in non_svi_seen_peers
+                    and (
+                        peer in l2_seen_peers
+                        or if_type_by_name.get(p_name) in _BRIDGE_SVI_IF_TYPES
+                    )
+                ):
+                    continue
+                port_devices[(u, p_name)].add(peer)
+                port_source_rank.setdefault((u, p_name), "arp")
 
     return port_devices, port_source_rank, lldp_cdp_evidence, remote_port_hint
 
@@ -483,11 +515,7 @@ def _is_strictly_between(
 ) -> bool:
     u_ports = {p for p, peers in dev_port_map.get(w, []) if u in peers}
     v_ports = {p for p, peers in dev_port_map.get(w, []) if v in peers}
-    for p1 in u_ports:
-        for p2 in v_ports:
-            if p1 != p2:
-                return True
-    return False
+    return bool(u_ports and v_ports and u_ports.isdisjoint(v_ports))
 
 
 def _pick_uplink_port(
@@ -751,9 +779,20 @@ def crawl_topology(
                 existing_idx = ip_to_idx[ip]
                 break
         if existing_idx is None:
+            dev_name = (dev.discovery.device.sys_name or "").strip().lower()
             for mac in dev.own_macs:
-                if mac in mac_to_idx:
-                    existing_idx = mac_to_idx[mac]
+                cand_idx = mac_to_idx.get(mac)
+                if cand_idx is None:
+                    continue
+                prev = crawled[cand_idx]
+                if dev.chassis_mac and prev.chassis_mac:
+                    if dev.chassis_mac == prev.chassis_mac:
+                        existing_idx = cand_idx
+                        break
+                    continue
+                prev_name = (prev.discovery.device.sys_name or "").strip().lower()
+                if not dev_name or not prev_name or dev_name == prev_name:
+                    existing_idx = cand_idx
                     break
 
         if existing_idx is not None:
@@ -763,6 +802,7 @@ def crawl_topology(
             crawled[existing_idx] = replace(
                 prev,
                 all_ips=merged_ips,
+                chassis_mac=prev.chassis_mac or dev.chassis_mac,
                 own_macs=merged_macs,
             )
             for ip in merged_ips:

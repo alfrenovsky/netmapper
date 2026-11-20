@@ -25,6 +25,7 @@ from nettopo.mibs import (
     OID_IF_NAME,
     OID_IF_OPER_STATUS,
     OID_IF_PHYS_ADDRESS,
+    OID_IF_TYPE,
     OID_IP_NET_TO_MEDIA_PHYS,
     OID_IP_NET_TO_MEDIA_TYPE,
     OID_IP_NET_TO_PHYSICAL_PHYS,
@@ -91,6 +92,7 @@ class InterfaceInfo:
     alias: str | None
     oper_status: str
     phys_address: str | None
+    if_type: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,13 +184,19 @@ def _fetch_interfaces(client: SnmpClientProtocol) -> dict[int, InterfaceInfo]:
     names = parse_str_table(client.walk(OID_IF_NAME), OID_IF_NAME)
     descrs = parse_str_table(client.walk(OID_IF_DESCR), OID_IF_DESCR)
     aliases = parse_str_table(client.walk(OID_IF_ALIAS), OID_IF_ALIAS)
+    if_types = parse_int_table(client.walk(OID_IF_TYPE), OID_IF_TYPE)
     statuses = parse_int_table(client.walk(OID_IF_OPER_STATUS), OID_IF_OPER_STATUS)
     phys_addrs = parse_mac_table(
         client.walk(OID_IF_PHYS_ADDRESS, hex_strings=True), OID_IF_PHYS_ADDRESS
     )
 
     all_indices = sorted(
-        set(names) | set(descrs) | set(aliases) | set(statuses) | set(phys_addrs)
+        set(names)
+        | set(descrs)
+        | set(aliases)
+        | set(if_types)
+        | set(statuses)
+        | set(phys_addrs)
     )
     interfaces: dict[int, InterfaceInfo] = {}
     for idx in all_indices:
@@ -204,6 +212,7 @@ def _fetch_interfaces(client: SnmpClientProtocol) -> dict[int, InterfaceInfo]:
             alias=alias,
             oper_status=oper_status,
             phys_address=phys_addrs.get(idx),
+            if_type=if_types.get(idx),
         )
     return interfaces
 

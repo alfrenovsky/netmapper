@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,6 +14,34 @@ from nettopo.config import ConfigError, load_snmp_config
 from nettopo.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
 from nettopo.formatters import format_csv, format_json, format_table
 from nettopo.snmp import NetSnmpClient, SnmpError
+
+DEFAULT_DATA_DIR = "/app/data"
+_FORMAT_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _sanitize_filename_component(value: str) -> str:
+    sanitized = _SAFE_FILENAME_RE.sub("_", value.strip()).strip("._-")
+    return sanitized or "device"
+
+
+def resolve_output_path(
+    output: str | None,
+    *,
+    data_dir: Path,
+    host: str,
+    fmt: str,
+    no_save: bool,
+) -> Path | None:
+    """Resolve destination path in data_dir for automatic or explicit dumps."""
+    if output:
+        candidate = Path(output)
+        return candidate if candidate.is_absolute() else data_dir / candidate
+    if no_save:
+        return None
+    ext = _FORMAT_EXTENSIONS[fmt]
+    safe_host = _sanitize_filename_component(host)
+    return data_dir / f"{safe_host}_macs.{ext}"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -121,9 +151,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include the device's own local/self MAC addresses",
     )
     disc_group.add_argument(
+        "--data-dir",
+        help="Output directory inside container (default: NETTOPO_DATA_DIR or /app/data)",
+    )
+    disc_group.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Print to stdout without saving a file into the data directory",
+    )
+    disc_group.add_argument(
         "-o",
         "--output",
-        help="Write rendered output to file instead of stdout",
+        help="Filename inside data-dir (e.g. macs.json) or absolute file path",
     )
     disc_group.add_argument(
         "--debug",
@@ -182,13 +221,26 @@ def _run_macs(args: argparse.Namespace) -> int:
     else:
         rendered = format_table(result, summary=args.summary)
 
-    if args.output:
+    data_dir = Path(
+        args.data_dir or os.environ.get("NETTOPO_DATA_DIR") or DEFAULT_DATA_DIR
+    )
+    target_path = resolve_output_path(
+        args.output,
+        data_dir=data_dir,
+        host=config.host,
+        fmt=args.format,
+        no_save=args.no_save,
+    )
+    if target_path is not None:
         try:
-            Path(args.output).write_text(rendered, encoding="utf-8")
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_text(rendered, encoding="utf-8")
         except OSError as exc:
             print(f"Output write error: {exc}", file=sys.stderr)
             return 1
-    else:
+        print(f"Saved output to {target_path}", file=sys.stderr)
+
+    if not args.output:
         sys.stdout.write(rendered)
 
     return 0

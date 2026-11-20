@@ -185,7 +185,8 @@ def test_cli_parser_and_exit_codes(
     assert rc_snmp == 1
     assert "SNMP error: timed out" in capsys.readouterr().err
 
-    # Success with JSON output file and --debug secret redaction
+    # Success with absolute --output file and --debug secret redaction
+    monkeypatch.setenv("NETTOPO_DATA_DIR", str(tmp_path))
     out_file = tmp_path / "macs.json"
     with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
         rc_ok = main(
@@ -203,7 +204,105 @@ def test_cli_parser_and_exit_codes(
             ]
         )
     assert rc_ok == 0
-    err_out = capsys.readouterr().err
-    assert "VerySecretComm" not in err_out
-    assert "***" in err_out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "VerySecretComm" not in captured.err
+    assert "***" in captured.err
+    assert f"Saved output to {out_file}" in captured.err
     assert json.loads(out_file.read_text(encoding="utf-8"))["summary"]["unique_mac_count"] == 4
+
+
+def test_cli_auto_dump_relative_output_no_save_and_ipv6_sanitization(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("NETTOPO_DATA_DIR", str(data_dir))
+
+    # 1. Default auto-dump across table, json, and csv formats
+    for fmt, ext in (("table", "txt"), ("json", "json"), ("csv", "csv")):
+        with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+            rc = main(
+                [
+                    "macs",
+                    "--host",
+                    "rtr.example.com",
+                    "--community",
+                    "pub",
+                    "--format",
+                    fmt,
+                ]
+            )
+        assert rc == 0
+        captured = capsys.readouterr()
+        expected = data_dir / f"rtr.example.com_macs.{ext}"
+        assert expected.is_file()
+        assert captured.out == expected.read_text(encoding="utf-8")
+        assert f"Saved output to {expected}" in captured.err
+
+    # 2. Relative -o resolves inside data_dir without printing to stdout
+    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+        rc_rel = main(
+            [
+                "macs",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "json",
+                "-o",
+                "sub/custom.json",
+            ]
+        )
+    assert rc_rel == 0
+    captured_rel = capsys.readouterr()
+    rel_file = data_dir / "sub" / "custom.json"
+    assert rel_file.is_file()
+    assert captured_rel.out == ""
+    assert f"Saved output to {rel_file}" in captured_rel.err
+
+    # 3. --no-save writes only to stdout and creates no files
+    no_save_dir = tmp_path / "nosave"
+    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+        rc_ns = main(
+            [
+                "macs",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--data-dir",
+                str(no_save_dir),
+                "--no-save",
+            ]
+        )
+    assert rc_ns == 0
+    captured_ns = capsys.readouterr()
+    assert "core-rtr" in captured_ns.out
+    assert "Saved output" not in captured_ns.err
+    assert not no_save_dir.exists()
+
+    # 4. IPv6 host sanitizes colons out of generated filename
+    ipv6_dir = tmp_path / "ipv6"
+    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+        rc_v6 = main(
+            [
+                "macs",
+                "--host",
+                "2001:db8::1",
+                "--community",
+                "pub",
+                "--format",
+                "json",
+                "--data-dir",
+                str(ipv6_dir),
+            ]
+        )
+    assert rc_v6 == 0
+    capsys.readouterr()
+    files = list(ipv6_dir.iterdir())
+    assert len(files) == 1
+    assert ":" not in files[0].name
+    assert files[0].name == "2001_db8_1_macs.json"

@@ -21,6 +21,7 @@ from nettopo.map_formatters import (
 )
 from nettopo.topology import (
     CrawledDevice,
+    PinnedMac,
     TopologyLink,
     TopologyMap,
     UnmanagedSegment,
@@ -262,3 +263,131 @@ def test_compile_dot_errors(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Unsupported Graphviz format"):
         compile_dot_bytes("graph g {}", "png")  # type: ignore[arg-type]
+
+
+def test_format_topology_vendor_model_and_pinned_macs(tmp_path: Path) -> None:
+    rtr = CrawledDevice(
+        device_id="MainRouter",
+        mgmt_ip="10.0.0.1",
+        all_ips=("10.0.0.1",),
+        chassis_mac="74:4d:28:c1:57:72",
+        own_macs=frozenset({"74:4d:28:c1:57:72"}),
+        role="router",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.1", "MainRouter", "RouterOS RB1100x4", ".1.3.6.1.4.1.14988.1"),
+            ports=(),
+            sources_used=("qbridge",),
+        ),
+        neighbors=(),
+        depth=0,
+        vendor="MikroTik",
+        model="RB1100x4",
+    )
+    sw1 = CrawledDevice(
+        device_id="SW-ACCESS-1",
+        mgmt_ip="10.0.1.2",
+        all_ips=("10.0.1.2",),
+        chassis_mac="dc:2c:6e:a6:ff:5b",
+        own_macs=frozenset({"dc:2c:6e:a6:ff:5b"}),
+        role="switch",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.1.2", "SW-ACCESS-1", "CRS326-24G-2S+ SwOS v2.19", ".1.3.6.1.4.1.14988.2"),
+            ports=(),
+            sources_used=("bridge",),
+        ),
+        neighbors=(),
+        depth=1,
+        vendor="MikroTik",
+        model="CRS326-24G-2S+",
+    )
+    topo = TopologyMap(
+        seed_host="10.0.0.1",
+        seed_device_id="MainRouter",
+        devices=(rtr, sw1),
+        links=(TopologyLink("MainRouter", "ether9", "SW-ACCESS-1", "Port23", "fdb"),),
+        unmanaged_segments=(),
+        unreachable=(),
+        pinned_macs=(
+            PinnedMac(
+                mac="00:80:91:00:00:01",
+                label="Office-Printer",
+                vendor="Toshiba",
+                model="e-STUDIO2822AM",
+                ips=("10.0.2.20",),
+                vlan=None,
+                attached_device_id="SW-ACCESS-1",
+                attached_port="Port2_TOSHIBA",
+                matched_device_id=None,
+                source="bridge",
+            ),
+            PinnedMac(
+                mac="dc:2c:6e:a6:ff:5b",
+                label="Core-Floor-Switch",
+                vendor="MikroTik",
+                model="CRS326-24G-2S+",
+                ips=("10.0.1.2",),
+                vlan=None,
+                attached_device_id="SW-ACCESS-1",
+                attached_port=None,
+                matched_device_id="SW-ACCESS-1",
+                source="self",
+            ),
+            PinnedMac(
+                mac="00:00:74:00:00:02",
+                label="Missing-Ricoh",
+                vendor="RICOH COMPANY, LTD.",
+                model=None,
+                ips=(),
+                vlan=None,
+                attached_device_id=None,
+                attached_port=None,
+                matched_device_id=None,
+                source=None,
+            ),
+        ),
+    )
+
+    table = format_topology_table(topo)
+    assert "Pinned MACs        : 3" in table
+    assert "Vendor" in table
+    assert "MikroTik" in table
+    assert "RB1100x4" in table
+    assert "CRS326-24G-2S+" in table
+    assert "SW-ACCESS-1 [switch, MikroTik CRS326-24G-2S+, 10.0.1.2, 0 MAC(s)] [pinned]" in table
+    assert "Port2_TOSHIBA -> Office-Printer [mac, Toshiba e-STUDIO2822AM, 00:80:91:00:00:01, 10.0.2.20] (bridge)" in table
+    assert "(not found)" in table
+    assert "(device)" in table
+
+    payload = json.loads(format_topology_json(topo))
+    assert payload["devices"][0]["vendor"] == "MikroTik"
+    assert payload["devices"][0]["model"] == "RB1100x4"
+    assert len(payload["pinned_macs"]) == 3
+    assert payload["pinned_macs"][0]["attached_port"] == "Port2_TOSHIBA"
+    assert payload["pinned_macs"][2]["attached_device_id"] is None
+
+    mmd = format_topology_mermaid(topo)
+    assert 'n0(["MainRouter - MikroTik RB1100x4 (10.0.0.1, 0 MACs)"])' in mmd
+    assert 'm0(["Office-Printer (Toshiba e-STUDIO2822AM, 00:80:91:00:00:01, 10.0.2.20)"])' in mmd
+    assert 'n1 -.-|"Port2_TOSHIBA"| m0' in mmd
+    assert "classDef endpoint" in mmd
+    assert "class m0 endpoint" in mmd
+    # Matched device and missing MAC must not become detached orphan endpoint nodes
+    assert "m1" not in mmd
+
+    dot = format_topology_dot(topo)
+    assert 'n0 [label="MainRouter\\nMikroTik RB1100x4\\n10.0.0.1 (0 MACs)"' in dot
+    assert 'peripheries=2, penwidth="2.2"' in dot
+    assert 'm0 [label="Office-Printer\\nToshiba e-STUDIO2822AM\\n00:80:91:00:00:01 | 10.0.2.20", shape="note"' in dot
+    assert 'n1 -- m0 [label="Port2_TOSHIBA", style="dashed"' in dot
+    assert "m1" not in dot
+
+    dot_file = tmp_path / "pinned.dot"
+    svg_file = tmp_path / "pinned.svg"
+    pdf_file = tmp_path / "pinned.pdf"
+    dot_file.write_text(dot, encoding="utf-8")
+    compile_dot_file(dot_file, svg_file, "svg")
+    compile_dot_file(dot_file, pdf_file, "pdf")
+    svg_text = svg_file.read_text(encoding="utf-8")
+    assert "<svg" in svg_text
+    assert "e&#45;STUDIO2822AM" in svg_text
+    assert pdf_file.read_bytes().startswith(b"%PDF-")

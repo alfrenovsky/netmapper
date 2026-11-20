@@ -10,7 +10,8 @@ from typing import Literal
 
 from nettopo.discovery import natural_sort_key
 from nettopo.formatters import _render_grid, _single_line
-from nettopo.topology import CrawledDevice, TopologyMap
+from nettopo.topology import CrawledDevice, PinnedMac, TopologyMap
+from nettopo.vendors import format_vendor_model
 
 SUPPORTED_GRAPHVIZ_FORMATS: frozenset[str] = frozenset({"svg", "pdf"})
 
@@ -122,9 +123,29 @@ def _escape_dot_text(text: str) -> str:
     return " ".join(text.replace("\\", "\\\\").replace('"', '\\"').split())
 
 
+def _group_attached_pins(topo: TopologyMap) -> dict[str, list[PinnedMac]]:
+    grouped: dict[str, list[PinnedMac]] = defaultdict(list)
+    for pin in topo.pinned_macs:
+        if pin.attached_device_id is not None and pin.matched_device_id is None:
+            grouped[pin.attached_device_id].append(pin)
+    for parent_id in grouped:
+        grouped[parent_id].sort(
+            key=lambda p: (
+                natural_sort_key(p.attached_port or "-"),
+                p.label or p.mac,
+                p.mac,
+            )
+        )
+    return grouped
+
+
 def _render_ascii_tree(topo: TopologyMap) -> list[str]:
     dev_by_id = {dev.device_id: dev for dev in topo.devices}
     seg_by_id = {seg.segment_id: seg for seg in topo.unmanaged_segments}
+    matched_device_ids = {
+        p.matched_device_id for p in topo.pinned_macs if p.matched_device_id
+    }
+    pins_by_parent = _group_attached_pins(topo)
 
     adj: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
     for lnk in topo.links:
@@ -143,10 +164,13 @@ def _render_ascii_tree(topo: TopologyMap) -> list[str]:
     def _node_label(node_id: str) -> str:
         if node_id in dev_by_id:
             dev = dev_by_id[node_id]
-            return (
-                f"{dev.device_id} "
-                f"[{dev.role}, {dev.mgmt_ip}, {_device_unique_macs(dev)} MAC(s)]"
-            )
+            hw = format_vendor_model(dev.vendor, dev.model)
+            meta_parts = [dev.role]
+            if hw:
+                meta_parts.append(hw)
+            meta_parts.extend([dev.mgmt_ip, f"{_device_unique_macs(dev)} MAC(s)"])
+            pinned_tag = " [pinned]" if node_id in matched_device_ids else ""
+            return f"{dev.device_id} [{', '.join(meta_parts)}]{pinned_tag}"
         if node_id in seg_by_id:
             seg = seg_by_id[node_id]
             return f"{seg.segment_id} [unmanaged, {len(seg.members)} port(s)]"
@@ -157,19 +181,16 @@ def _render_ascii_tree(topo: TopologyMap) -> list[str]:
 
     def _walk(node_id: str, prefix: str, edge_key: tuple[str, str] | None) -> None:
         visited.add(node_id)
-        children = adj.get(node_id, [])
-        for idx, (child_id, local_port, remote_port, method) in enumerate(children):
-            # Avoid immediately walking back across the parent edge
-            if edge_key is not None and (child_id, remote_port) == edge_key:
-                continue
-            is_last = idx == len(children) - 1
-            # Compute remaining non-parent children accurately for connector glyph
-            remaining = [
-                c
-                for c in children[idx + 1 :]
-                if not (edge_key is not None and (c[0], c[2]) == edge_key)
-            ]
-            is_last = len(remaining) == 0
+        link_children = [
+            c
+            for c in adj.get(node_id, ())
+            if not (edge_key is not None and (c[0], c[2]) == edge_key)
+        ]
+        pin_children = pins_by_parent.get(node_id, [])
+        total_children = len(link_children) + len(pin_children)
+
+        for idx, (child_id, local_port, remote_port, method) in enumerate(link_children):
+            is_last = idx == total_children - 1
             connector = "└── " if is_last else "├── "
             next_prefix = prefix + ("    " if is_last else "│   ")
             port_pair = f"{local_port} <-> {remote_port}"
@@ -182,6 +203,27 @@ def _render_ascii_tree(topo: TopologyMap) -> list[str]:
                     f"{prefix}{connector}{port_pair}  {_node_label(child_id)} ({method})"
                 )
                 _walk(child_id, next_prefix, (node_id, local_port))
+
+        for idx, pin in enumerate(pin_children, start=len(link_children)):
+            is_last = idx == total_children - 1
+            connector = "└── " if is_last else "├── "
+            display_name = pin.label or pin.mac
+            hw = format_vendor_model(pin.vendor, pin.model)
+            meta_parts = ["mac"]
+            if hw:
+                meta_parts.append(hw)
+            if pin.label and pin.label != pin.mac:
+                meta_parts.append(pin.mac)
+            if pin.ips:
+                meta_parts.append(", ".join(pin.ips))
+            if pin.vlan is not None:
+                meta_parts.append(f"vlan {pin.vlan}")
+            port_label = pin.attached_port or "-"
+            src_suffix = f" ({pin.source})" if pin.source else ""
+            lines.append(
+                f"{prefix}{connector}{port_label} -> {display_name} "
+                f"[{', '.join(meta_parts)}]{src_suffix}"
+            )
 
     roots: list[str] = []
     if topo.seed_device_id in dev_by_id:
@@ -209,25 +251,25 @@ def format_topology_table(topo: TopologyMap) -> str:
             for entry in port.entries
         }
     )
-    sections: list[str] = [
-        "\n".join(
-            [
-                f"Seed               : {topo.seed_host} ({topo.seed_device_id})",
-                f"Devices            : {len(topo.devices)}",
-                f"Links              : {len(topo.links)}",
-                f"Unmanaged Segments : {len(topo.unmanaged_segments)}",
-                f"Unreachable        : {len(topo.unreachable)}",
-                f"Total Unique MACs  : {total_unique_macs}",
-            ]
-        )
+    summary_lines = [
+        f"Seed               : {topo.seed_host} ({topo.seed_device_id})",
+        f"Devices            : {len(topo.devices)}",
+        f"Links              : {len(topo.links)}",
+        f"Unmanaged Segments : {len(topo.unmanaged_segments)}",
+        f"Unreachable        : {len(topo.unreachable)}",
     ]
+    if topo.pinned_macs:
+        summary_lines.append(f"Pinned MACs        : {len(topo.pinned_macs)}")
+    summary_lines.append(f"Total Unique MACs  : {total_unique_macs}")
+    sections: list[str] = ["\n".join(summary_lines)]
 
     dev_rows = [
         [
             dev.device_id,
             dev.mgmt_ip,
             dev.role,
-            _single_line(dev.discovery.device.sys_descr, max_len=48),
+            dev.vendor or "-",
+            dev.model or _single_line(dev.discovery.device.sys_descr, max_len=36),
             str(len(dev.discovery.ports)),
             str(_device_unique_macs(dev)),
         ]
@@ -236,7 +278,7 @@ def format_topology_table(topo: TopologyMap) -> str:
     sections.append(
         "Discovered Devices\n\n"
         + _render_grid(
-            ["Device", "IP", "Role", "Model / OS", "Active Ports", "MACs"],
+            ["Device", "IP", "Role", "Vendor", "Model", "Active Ports", "MACs"],
             dev_rows,
         )
     )
@@ -264,6 +306,39 @@ def format_topology_table(topo: TopologyMap) -> str:
 
     tree_lines = _render_ascii_tree(topo)
     sections.append("Topology Tree\n\n" + "\n".join(tree_lines))
+
+    if topo.pinned_macs:
+        pin_rows = [
+            [
+                pin.label or "-",
+                pin.mac,
+                pin.vendor or "-",
+                pin.model or "-",
+                ", ".join(pin.ips) if pin.ips else "-",
+                str(pin.vlan) if pin.vlan is not None else "-",
+                pin.attached_device_id or "(not found)",
+                "(device)" if pin.matched_device_id else (pin.attached_port or "-"),
+                pin.source or "-",
+            ]
+            for pin in topo.pinned_macs
+        ]
+        sections.append(
+            "Pinned MACs\n\n"
+            + _render_grid(
+                [
+                    "Label",
+                    "MAC",
+                    "Vendor",
+                    "Model",
+                    "IP(s)",
+                    "VLAN",
+                    "Attached To",
+                    "Port",
+                    "Source",
+                ],
+                pin_rows,
+            )
+        )
 
     if topo.unreachable:
         unreach_rows = [
@@ -318,6 +393,8 @@ def format_topology_json(topo: TopologyMap) -> str:
                 "all_ips": list(dev.all_ips),
                 "chassis_mac": dev.chassis_mac,
                 "role": dev.role,
+                "vendor": dev.vendor,
+                "model": dev.model,
                 "depth": dev.depth,
                 "sys_name": dev.discovery.device.sys_name,
                 "sys_descr": dev.discovery.device.sys_descr,
@@ -380,6 +457,21 @@ def format_topology_json(topo: TopologyMap) -> str:
             }
             for u in topo.unreachable
         ],
+        "pinned_macs": [
+            {
+                "mac": pin.mac,
+                "label": pin.label,
+                "vendor": pin.vendor,
+                "model": pin.model,
+                "ips": list(pin.ips),
+                "vlan": pin.vlan,
+                "attached_device_id": pin.attached_device_id,
+                "attached_port": pin.attached_port,
+                "matched_device_id": pin.matched_device_id,
+                "source": pin.source,
+            }
+            for pin in topo.pinned_macs
+        ],
     }
     return json.dumps(payload, indent=2) + "\n"
 
@@ -394,8 +486,10 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
         nid = f"n{idx}"
         node_ids[dev.device_id] = nid
         role_groups[dev.role].append(nid)
+        hw = format_vendor_model(dev.vendor, dev.model)
+        prefix_text = f"{dev.device_id} - {hw}" if hw else dev.device_id
         label = _escape_mermaid_text(
-            f"{dev.device_id} ({dev.mgmt_ip}, {_device_unique_macs(dev)} MACs)"
+            f"{prefix_text} ({dev.mgmt_ip}, {_device_unique_macs(dev)} MACs)"
         )
         if dev.role == "router":
             lines.append(f'    {nid}(["{label}"])')
@@ -421,6 +515,32 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
         edge_label = _escape_mermaid_text(f"{lnk.src_port} <-> {lnk.dst_port}")
         lines.append(f'    {src} ---|"{edge_label}"| {dst}')
 
+    pin_idx = 0
+    for pin in topo.pinned_macs:
+        if pin.matched_device_id is not None or pin.attached_device_id is None:
+            continue
+        parent_nid = node_ids.get(pin.attached_device_id)
+        if not parent_nid:
+            continue
+        mid = f"m{pin_idx}"
+        pin_idx += 1
+        role_groups["endpoint"].append(mid)
+        display_name = pin.label or pin.mac
+        hw = format_vendor_model(pin.vendor, pin.model)
+        details: list[str] = []
+        if hw:
+            details.append(hw)
+        if pin.label and pin.label != pin.mac:
+            details.append(pin.mac)
+        if pin.ips:
+            details.append(", ".join(pin.ips))
+        if pin.vlan is not None:
+            details.append(f"VLAN {pin.vlan}")
+        pin_text = f"{display_name} ({', '.join(details)})" if details else display_name
+        lines.append(f'    {mid}(["{_escape_mermaid_text(pin_text)}"])')
+        port_edge = _escape_mermaid_text(pin.attached_port or "-")
+        lines.append(f'    {parent_nid} -.-|"{port_edge}"| {mid}')
+
     lines.extend(
         [
             "    classDef router fill:#1d4ed8,stroke:#1e3a8a,color:#ffffff",
@@ -429,7 +549,11 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
             "    classDef unmanaged fill:#4b5563,stroke:#1f2937,color:#ffffff",
         ]
     )
-    for role_name in ("router", "switch", "ap", "unmanaged"):
+    if role_groups.get("endpoint"):
+        lines.append(
+            "    classDef endpoint fill:#7c3aed,stroke:#4c1d95,color:#ffffff"
+        )
+    for role_name in ("router", "switch", "ap", "unmanaged", "endpoint"):
         members = role_groups.get(role_name)
         if members:
             lines.append(f"    class {','.join(members)} {role_name}")
@@ -514,6 +638,9 @@ def format_topology_dot(topo: TopologyMap) -> str:
         '  node [fontname="sans-serif", fontsize=10, style="filled,rounded", margin="0.16,0.08"];',
         '  edge [fontname="sans-serif", fontsize=9, color="#64748b", fontcolor="#334155"];',
     ]
+    matched_device_ids = {
+        p.matched_device_id for p in topo.pinned_macs if p.matched_device_id
+    }
     node_ids: dict[str, str] = {}
     for idx, dev in enumerate(topo.devices):
         nid = f"n{idx}"
@@ -521,11 +648,21 @@ def format_topology_dot(topo: TopologyMap) -> str:
         shape, fillcolor, bordercolor, fontcolor = style_by_role.get(
             dev.role, style_by_role["device"]
         )
-        title = _escape_dot_text(dev.device_id)
-        subtitle = _escape_dot_text(f"{dev.mgmt_ip} ({_device_unique_macs(dev)} MACs)")
+        label_parts = [_escape_dot_text(dev.device_id)]
+        hw = format_vendor_model(dev.vendor, dev.model)
+        if hw:
+            label_parts.append(_escape_dot_text(hw))
+        label_parts.append(
+            _escape_dot_text(f"{dev.mgmt_ip} ({_device_unique_macs(dev)} MACs)")
+        )
+        extra = (
+            ', peripheries=2, penwidth="2.2"'
+            if dev.device_id in matched_device_ids
+            else ""
+        )
         lines.append(
-            f'  {nid} [label="{title}\\n{subtitle}", shape="{shape}", '
-            f'fillcolor="{fillcolor}", color="{bordercolor}", fontcolor="{fontcolor}"];'
+            f'  {nid} [label="{"\\n".join(label_parts)}", shape="{shape}", '
+            f'fillcolor="{fillcolor}", color="{bordercolor}", fontcolor="{fontcolor}"{extra}];'
         )
 
     for idx, seg in enumerate(topo.unmanaged_segments):
@@ -541,6 +678,38 @@ def format_topology_dot(topo: TopologyMap) -> str:
     for src_id, src_port, dst_id, dst_port in _orient_links_from_seed(topo, set(node_ids)):
         edge_label = _escape_dot_text(f"{src_port} <-> {dst_port}")
         lines.append(f'  {node_ids[src_id]} -- {node_ids[dst_id]} [label="{edge_label}"];')
+
+    pin_idx = 0
+    for pin in topo.pinned_macs:
+        if pin.matched_device_id is not None or pin.attached_device_id is None:
+            continue
+        parent_nid = node_ids.get(pin.attached_device_id)
+        if not parent_nid:
+            continue
+        mid = f"m{pin_idx}"
+        pin_idx += 1
+        dot_parts = [_escape_dot_text(pin.label or pin.mac)]
+        hw = format_vendor_model(pin.vendor, pin.model)
+        if hw:
+            dot_parts.append(_escape_dot_text(hw))
+        detail_items: list[str] = []
+        if pin.label and pin.label != pin.mac:
+            detail_items.append(pin.mac)
+        if pin.ips:
+            detail_items.append(", ".join(pin.ips))
+        if pin.vlan is not None:
+            detail_items.append(f"VLAN {pin.vlan}")
+        if detail_items:
+            dot_parts.append(_escape_dot_text(" | ".join(detail_items)))
+        lines.append(
+            f'  {mid} [label="{"\\n".join(dot_parts)}", shape="note", style="filled", '
+            'fillcolor="#7c3aed", color="#4c1d95", fontcolor="#ffffff"];'
+        )
+        port_edge = _escape_dot_text(pin.attached_port or "-")
+        lines.append(
+            f'  {parent_nid} -- {mid} [label="{port_edge}", '
+            'style="dashed", color="#7c3aed", fontcolor="#5b21b6"];'
+        )
 
     lines.append("}")
     return "\n".join(lines) + "\n"

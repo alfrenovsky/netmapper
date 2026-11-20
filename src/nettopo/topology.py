@@ -52,7 +52,7 @@ from nettopo.mibs import (
     parse_mikrotik_neighbors,
 )
 from nettopo.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
-from nettopo.vendors import resolve_device_vendor_model
+from nettopo.vendors import lookup_mac_vendor, resolve_device_vendor_model
 
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
 
@@ -1063,6 +1063,7 @@ def crawl_topology(
     max_devices: int = 100,
     workers: int = 4,
     probe_arp: bool = False,
+    probe_arp_vendors: Sequence[str] = (),
     switches_only: bool = False,
     include_self: bool = False,
     show_progress: bool = False,
@@ -1387,7 +1388,13 @@ def crawl_topology(
         depth += 1
 
     # Optional ARP sweep for non-LLDP / non-MikroTik SNMP switches
-    if probe_arp and len(crawled) < max_devices:
+    vendor_filters = tuple(
+        tok
+        for item in probe_arp_vendors
+        for part in item.split(",")
+        if (tok := re.sub(r"[^a-z0-9]+", "", part.strip().lower()))
+    )
+    if (probe_arp or vendor_filters) and len(crawled) < max_devices:
         arp_candidates: list[tuple[str, str, str, str]] = []
         seen_arp_ips: set[str] = set()
         for dev in crawled:
@@ -1395,6 +1402,13 @@ def crawl_topology(
                 for entry in port.entries:
                     if entry.mac in known_macs:
                         continue
+                    if vendor_filters:
+                        mac_vendor = lookup_mac_vendor(entry.mac)
+                        if not mac_vendor:
+                            continue
+                        norm_vendor = re.sub(r"[^a-z0-9]+", "", mac_vendor.lower())
+                        if not any(tok in norm_vendor for tok in vendor_filters):
+                            continue
                     for ip in entry.ips:
                         if (
                             ip in visited_hosts

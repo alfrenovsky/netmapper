@@ -685,3 +685,37 @@ def test_cli_macs_fallback_community_retries_on_timeout(capsys) -> None:
     assert rc == 0
     assert seen_communities == ["public", "alt-comm"]
     assert "core-rtr" in capsys.readouterr().out
+
+
+def test_cli_map_probe_arp_vendor_implies_probe_arp(tmp_path: Path) -> None:
+    from nettopo.topology import TopologyMap
+
+    empty_topo = TopologyMap(
+        seed_host="rtr.example.com",
+        seed_device_id="rtr.example.com",
+        devices=(),
+        links=(),
+        unmanaged_segments=(),
+        unreachable=(),
+    )
+    with patch("nettopo.cli.crawl_topology", return_value=empty_topo) as mock_crawl:
+        rc = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--probe-arp-vendor",
+                "mikrotik,ubiquiti",
+                "--probe-arp-vendor",
+                "tp-link",
+                "--no-save",
+            ]
+        )
+    assert rc == 0
+    assert mock_crawl.call_args.kwargs["probe_arp"] is True
+    assert mock_crawl.call_args.kwargs["probe_arp_vendors"] == [
+        "mikrotik,ubiquiti",
+        "tp-link",
+    ]

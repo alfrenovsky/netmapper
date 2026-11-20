@@ -297,6 +297,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik SNMP switches",
     )
     map_group.add_argument(
+        "--probe-arp-vendor",
+        action="append",
+        dest="probe_arp_vendors",
+        default=[],
+        metavar="VENDOR",
+        help="Only ARP-probe MACs whose IEEE OUI vendor matches VENDOR (repeatable or comma-separated, e.g. mikrotik,ubiquiti,tp-link; implies --probe-arp)",
+    )
+    map_group.add_argument(
         "--switches-only",
         action="store_true",
         help="Exclude wireless APs from the resulting topology map",
@@ -501,7 +509,8 @@ def _run_map(args: argparse.Namespace) -> int:
             max_depth=args.max_depth,
             max_devices=args.max_devices,
             workers=args.workers,
-            probe_arp=args.probe_arp,
+            probe_arp=args.probe_arp or bool(args.probe_arp_vendors),
+            probe_arp_vendors=args.probe_arp_vendors,
             switches_only=args.switches_only,
             include_self=args.include_self,
             show_progress=not args.debug,

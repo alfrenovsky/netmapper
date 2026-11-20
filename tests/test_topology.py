@@ -1130,3 +1130,58 @@ def test_crawl_fallback_community_recovers_neighbor_and_endpoint() -> None:
     )
     assert [d.device_id for d in topo.devices] == ["CoreRouter", "Omada-SW"]
     assert topo.unreachable == ()
+
+
+def test_probe_arp_vendors_filters_by_oui_and_skips_other_clients() -> None:
+    rtr_mac = "aa:bb:cc:dd:ee:01"
+    tplink_ap_mac = "24:2f:d0:90:03:00"  # TP-Link
+    pc_mac = "00:11:22:33:44:55"  # Non-target OUI
+
+    devices_by_host = {
+        "10.0.0.1": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CoreRouter"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "ether1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_IP_NET_TO_MEDIA_PHYS: [
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.50", "Hex-STRING", _mac_to_hex(tplink_ap_mac)),
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.99", "Hex-STRING", _mac_to_hex(pc_mac)),
+                ],
+            },
+        },
+        "10.0.0.50": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "Omada-AP"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "Linux EAP690E HD"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.11863.1"),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "br0")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+            },
+        },
+    }
+
+    probed_hosts: list[str] = []
+
+    class TrackingFakeClient(MultiFakeSnmpClient):
+        def get(self, oids, *, hex_strings: bool = False):
+            probed_hosts.append(self.config.host)
+            return super().get(oids, hex_strings=hex_strings)
+
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: TrackingFakeClient(c, devices_by_host),
+        probe_arp_vendors=("mikrotik,ubiquiti,tp-link",),
+    )
+    assert [d.device_id for d in topo.devices] == ["CoreRouter", "Omada-AP"]
+    assert "10.0.0.50" in probed_hosts
+    assert "10.0.0.99" not in probed_hosts

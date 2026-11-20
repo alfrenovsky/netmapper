@@ -10,7 +10,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Containerized Execution**: All builds, runtime SNMP discovery, Graphviz compilation, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python, host `net-snmp`, or host Graphviz tooling.
 - **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`), Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`), and `graphviz` (`dot`) + `fonts-liberation`.
 - **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo` (default UID/GID `1000:1000`, overridden at runtime via `--user "$(id -u):$(id -g)"` in `nettopo.sh` so files dumped to `/app/data` match host ownership).
-- **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention, `NETTOPO_DATA_DIR=/app/data`) for direct in-container output dumps and loads optional `./project.env` (`required: false`) via `env_file`.
+- **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention, `NETTOPO_DATA_DIR=/app/data`) for direct in-container output dumps, bind-mounts `./src:/app/src:ro`, `./tests:/app/tests:ro`, and `./pyproject.toml:/app/pyproject.toml:ro` with `PYTHONDONTWRITEBYTECODE=1` so code/test edits apply without rebuilding `nettopo:local`, and loads optional `./project.env` (`required: false`) via `env_file`.
 
 ### SNMP Transport & Security (`src/nettopo/snmp.py`)
 - **Credentials Isolation**: Writes SNMPv2c/v3 credentials to an ephemeral `0o600` `snmp.conf` inside a `0o700` `TemporaryDirectory` passed via `SNMPCONFPATH` so secrets never appear in `argv` or `ps` output.
@@ -26,7 +26,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Correlation Modes (`--source`)**: `auto` (L2 FDB where present + ARP on interfaces without L2 FDB), `bridge`, `arp`, and `all`.
 
 ### Multi-Switch Topology Mapping (`src/nettopo/topology.py`, `src/nettopo/map_formatters.py`)
-- **Concurrent Neighbor Crawler**: Starts from `NETTOPO_HOST` (plus `--seed`), polls `LLDP-MIB`, `CISCO-CDP-MIB`, and `MIKROTIK-MIB::mtxrNeighborTable` (plus optional `--probe-arp` sweep) via `ThreadPoolExecutor`, deduplicates multi-homed devices by MAC/IP, and globally enriches L2-only switches with ARP IPs.
+- **Concurrent Neighbor Crawler**: Starts from `NETTOPO_HOST` (plus `--seed`), polls `LLDP-MIB`, `CISCO-CDP-MIB`, and `MIKROTIK-MIB::mtxrNeighborTable` (skipped on SwOS `.1.3.6.1.4.1.14988.2`, plus optional `--probe-arp` sweep) via `ThreadPoolExecutor` (default `--workers 4`), automatically re-probes timed-out neighbors and retries responsive ones at reduced concurrency (`min(2, workers)`) and smaller bulk-walk `max_repetitions`, deduplicates multi-homed devices by MAC/IP, and globally enriches L2-only switches with ARP IPs.
 - **Link Inference**: Infers physical point-to-point links via LLDP/CDP and FDB direct-hop analysis (`_is_strictly_between` removes transitive shortcuts when an inline switch sits between two endpoints), detects 3+ port shared unmanaged switch segments, and attributes unreachable neighbors to the most-specific downstream switch port.
 
 ### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/map_formatters.py`, `src/nettopo/cli.py`)

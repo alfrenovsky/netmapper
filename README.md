@@ -6,7 +6,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 ## Features
 
-- **100% Containerized Execution**: Runs Python 3.13, `uv`, `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`), and Graphviz (`dot` with `fonts-liberation`) inside Docker Compose (`nettopo:local`) — no host Python, `net-snmp`, or Graphviz installation required.
+- **100% Containerized Execution**: Runs Python 3.13, `uv`, `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`), and Graphviz (`dot` with `fonts-liberation`) inside Docker Compose (`nettopo:local`) — no host Python, `net-snmp`, or Graphviz installation required. `./src`, `./tests`, and `./pyproject.toml` are bind-mounted read-only (`PYTHONDONTWRITEBYTECODE=1`), so code and test changes apply immediately without rebuilding the image.
 - **Auto-Detect MIB Discovery & L2/L3 Correlation**:
   - `SNMPv2-MIB`: `sysName`, `sysDescr`, `sysObjectID`
   - `IF-MIB`: `ifName`, `ifDescr`, `ifAlias`, `ifOperStatus`, `ifPhysAddress`
@@ -15,7 +15,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
   - Cisco per-VLAN fallback (`CISCO-VTP-MIB::vtpVlanState`, `community@vlan` for v2c / `vlan-<vlan>` context for v3)
   - `IP-MIB` / RFC 1213 neighbor cache (`ipNetToPhysicalPhysAddress` IPv4 & IPv6, fallback `ipNetToMediaPhysAddress` IPv4) to enrich L2 MACs with IPs and discover neighbor MACs on routed interfaces
 - **Multi-Switch Topology Mapping (`nettopo map`)**:
-  - Crawls neighboring switches concurrently via `LLDP-MIB`, `CISCO-CDP-MIB`, `MIKROTIK-MIB::mtxrNeighborTable`, and optional `--probe-arp` sweep.
+  - Crawls neighboring switches concurrently (default `--workers 4`) via `LLDP-MIB`, `CISCO-CDP-MIB`, `MIKROTIK-MIB::mtxrNeighborTable` (skipped on L2-only SwOS), and optional `--probe-arp` sweep, with an automatic timeout retry pass at reduced concurrency and smaller `max-repetitions`.
   - Infers direct port-to-port physical links via LLDP/CDP and FDB direct-hop analysis (eliminating transitive shortcuts across multi-hop SwOS/L2 chains and detecting shared unmanaged switch segments).
   - Enriches L2-only switches globally with ARP IPs from upstream routers.
 - **SNMPv2c & SNMPv3 Support**: Full support for `noAuthNoPriv`, `authNoPriv`, and `authPriv` (MD5/SHA/SHA-224/SHA-256/SHA-384/SHA-512 and DES/AES/AES-128/AES-192/AES-256).
@@ -147,14 +147,14 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 
 # Exclude APs or fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik switches
 ./nettopo.sh map --switches-only
-./nettopo.sh map --probe-arp --max-depth 4 --workers 8
+./nettopo.sh map --probe-arp --max-depth 4 --workers 4
 
 # Dump a single map format (json | mermaid | dot | svg | pdf) or custom output stem
 ./nettopo.sh map --format mermaid
 ./nettopo.sh map --format pdf
 ./nettopo.sh map --format all -o campus
 
-# Rebuild the Docker image or run the containerized test suite
+# Rebuild the Docker image (only needed after Dockerfile or dependency changes) or run tests
 ./nettopo.sh --build
 ./nettopo.sh --test
 ```
@@ -174,7 +174,7 @@ docker compose run --rm --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cac
 
 ## Data Mounts & Project Structure
 
-All container bind-mounted data is stored per service under **`./data/<service>`** (`./data/nettopo:/app/data`), which is excluded from git and Docker build contexts.
+All writable container output data is stored per service under **`./data/<service>`** (`./data/nettopo:/app/data`), which is excluded from git and Docker build contexts. `docker-compose.yml` also bind-mounts `./src`, `./tests`, and `./pyproject.toml` read-only into `/app` with `PYTHONDONTWRITEBYTECODE=1`, so source edits take effect without rebuilding `nettopo:local` unless system packages or dependencies change.
 
 ```text
 .

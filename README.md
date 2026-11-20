@@ -1,0 +1,184 @@
+# nettopo
+
+Containerized SNMP network topology and per-port MAC address discovery CLI running inside Docker Compose containers.
+
+---
+
+## Features
+
+- **100% Containerized Execution**: Runs Python 3.13, `uv`, and `net-snmp` (`snmpbulkwalk`, `snmpwalk`, `snmpget`) inside Docker Compose (`nettopo:local`) — no host Python or host `net-snmp` required.
+- **Auto-Detect MIB Discovery & L2/L3 Correlation**:
+  - `SNMPv2-MIB`: `sysName`, `sysDescr`, `sysObjectID`
+  - `IF-MIB`: `ifName`, `ifDescr`, `ifAlias`, `ifOperStatus`, `ifPhysAddress`
+  - `Q-BRIDGE-MIB` (`dot1qTpFdbPort`, `dot1qTpFdbStatus`, `dot1qVlanFdbId`) + `BRIDGE-MIB::dot1dBasePortIfIndex`
+  - `BRIDGE-MIB` (`dot1dTpFdbPort`, `dot1dTpFdbStatus`)
+  - Cisco per-VLAN fallback (`CISCO-VTP-MIB::vtpVlanState`, `community@vlan` for v2c / `vlan-<vlan>` context for v3)
+  - `IP-MIB` / RFC 1213 neighbor cache (`ipNetToPhysicalPhysAddress` IPv4 & IPv6, fallback `ipNetToMediaPhysAddress` IPv4) to enrich L2 MACs with IPs and discover neighbor MACs on routed interfaces
+- **SNMPv2c & SNMPv3 Support**: Full support for `noAuthNoPriv`, `authNoPriv`, and `authPriv` (MD5/SHA/SHA-224/SHA-256/SHA-384/SHA-512 and DES/AES/AES-128/AES-192/AES-256).
+- **Credential Safety**: Writes credentials to an ephemeral `0600` `snmp.conf` inside a `0700` temporary directory via `SNMPCONFPATH`, so community strings and passphrases never appear in process arguments or `ps`.
+- **Flexible Outputs**: Human-readable `table`, compact `--summary`, `json`, and `csv`, with natural port sorting (`ether2` before `ether10`, `Gi0/2` before `Gi0/10`).
+
+---
+
+## Prerequisites
+
+- Docker Engine with Docker Compose v2+ (`docker compose`)
+
+---
+
+## Quick Start
+
+1. **Create `project.env`** from the sample template (never commit `project.env`):
+   ```bash
+   cp project.env.sample project.env
+   ```
+   Edit `project.env` with your target hostname (`NETTOPO_HOST`) and SNMP credentials.
+
+2. **Build and run via the launcher script**:
+   ```bash
+   ./nettopo.sh macs
+   ```
+   *(The launcher builds `nettopo:local` automatically on first run if the image does not exist yet.)*
+
+---
+
+## Configuration (`project.env`)
+
+`nettopo` uses **`project.env`** (not `.env`), loaded automatically by Docker Compose (`env_file` with `required: false`).
+
+### SNMPv2c Example (`project.env`)
+
+```dotenv
+NETTOPO_HOST=router.example.com
+NETTOPO_SNMP_PORT=161
+NETTOPO_SNMP_VERSION=2c
+NETTOPO_SNMP_COMMUNITY=public
+```
+
+### SNMPv3 Example (`project.env`)
+
+```dotenv
+NETTOPO_HOST=router.example.com
+NETTOPO_SNMP_PORT=161
+NETTOPO_SNMP_VERSION=3
+NETTOPO_SNMP_V3_USER=netmon
+NETTOPO_SNMP_V3_LEVEL=authPriv
+NETTOPO_SNMP_V3_AUTH_PROTOCOL=SHA-256
+NETTOPO_SNMP_V3_AUTH_PASS=your-auth-passphrase
+NETTOPO_SNMP_V3_PRIV_PROTOCOL=AES
+NETTOPO_SNMP_V3_PRIV_PASS=your-priv-passphrase
+# Optional context
+NETTOPO_SNMP_V3_CONTEXT=
+```
+
+### All Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NETTOPO_HOST` | *(required)* | Target router or switch hostname/IP |
+| `NETTOPO_SNMP_PORT` | `161` | Target SNMP UDP port |
+| `NETTOPO_SNMP_VERSION` | `2c` | SNMP version (`2c` or `3`) |
+| `NETTOPO_SNMP_COMMUNITY` | *(v2c required)* | SNMPv2c community string |
+| `NETTOPO_SNMP_V3_USER` | *(v3 required)* | SNMPv3 security username |
+| `NETTOPO_SNMP_V3_LEVEL` | `authPriv` | `noAuthNoPriv`, `authNoPriv`, or `authPriv` |
+| `NETTOPO_SNMP_V3_AUTH_PROTOCOL` | `SHA-256` | `MD5`, `SHA`, `SHA-224`, `SHA-256`, `SHA-384`, `SHA-512` |
+| `NETTOPO_SNMP_V3_AUTH_PASS` | — | SNMPv3 authentication passphrase |
+| `NETTOPO_SNMP_V3_PRIV_PROTOCOL` | `AES` | `DES`, `AES`, `AES-128`, `AES-192`, `AES-256` |
+| `NETTOPO_SNMP_V3_PRIV_PASS` | — | SNMPv3 privacy passphrase |
+| `NETTOPO_SNMP_V3_CONTEXT` | — | Optional SNMPv3 context name |
+| `NETTOPO_SNMP_TIMEOUT` | `3` | Request timeout in seconds |
+| `NETTOPO_SNMP_RETRIES` | `2` | Number of SNMP retries |
+| `NETTOPO_SNMP_MAX_REPETITIONS` | `25` | `snmpbulkwalk` max-repetitions |
+| `NETTOPO_SNMP_WALK_MODE` | `bulk` | `bulk` (`snmpbulkwalk`) or `next` (`snmpwalk`) |
+
+**Precedence**: CLI flags > container environment (`project.env`) > explicit `--env-file` > defaults.
+
+---
+
+## Usage
+
+### Using `./nettopo.sh`
+
+```bash
+# Discover MAC addresses per port (default table view)
+./nettopo.sh macs
+
+# Compact one-row-per-port summary with MAC counts
+./nettopo.sh macs --summary
+
+# Print MIB probe diagnostics to stderr (credentials redacted)
+./nettopo.sh macs --debug
+
+# Filter ports by substring or glob pattern (matches name, descr, or alias)
+./nettopo.sh macs --port-filter "ether*"
+
+# Include empty ports and the device's own local/self MACs
+./nettopo.sh macs --include-empty-ports --include-self
+
+# Select discovery source mode (auto | bridge | arp | all) or walk mode
+./nettopo.sh macs --source auto
+./nettopo.sh macs --source arp --walk-mode next
+
+# Override connection parameters on the fly
+./nettopo.sh macs --host router.example.com --snmp-version 2c --community public
+
+# Export JSON or CSV into ./data/nettopo/ (automatically passes -T when piped)
+./nettopo.sh macs --format json > data/nettopo/macs.json
+./nettopo.sh macs --format csv  > data/nettopo/macs.csv
+
+# Or write directly inside the container's mounted /app/data directory
+./nettopo.sh macs --format json -o /app/data/macs.json
+
+# Rebuild the Docker image or run the containerized test suite
+./nettopo.sh --build
+./nettopo.sh --test
+```
+
+### Direct `docker compose` Equivalents
+
+```bash
+docker compose build
+docker compose run --rm nettopo macs
+docker compose run --rm -T nettopo macs --format json > data/nettopo/macs.json
+docker compose run --rm --entrypoint pytest nettopo -v
+```
+
+---
+
+## Data Mounts & Project Structure
+
+All container bind-mounted data is stored per service under **`./data/<service>`** (`./data/nettopo:/app/data`), which is excluded from git and Docker build contexts.
+
+```text
+.
+├── .dockerignore
+├── .gitignore
+├── AGENTS.md
+├── README.md
+├── docker-compose.yml
+├── nettopo.sh
+├── project.env                # Local configuration (git-ignored)
+├── project.env.sample         # Configuration template
+├── pyproject.toml
+├── build/
+│   └── nettopo/
+│       └── Dockerfile
+├── data/
+│   └── nettopo/               # Bind-mounted to /app/data inside the nettopo container
+├── src/
+│   └── nettopo/
+│       ├── __init__.py
+│       ├── cli.py
+│       ├── config.py
+│       ├── discovery.py
+│       ├── formatters.py
+│       ├── mibs.py
+│       └── snmp.py
+└── tests/
+    ├── __init__.py
+    ├── test_config.py
+    ├── test_discovery.py
+    ├── test_formatters.py
+    ├── test_mibs.py
+    └── test_snmp.py
+```

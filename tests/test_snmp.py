@@ -72,6 +72,13 @@ def test_parse_snmp_output_single_and_multiline_and_sentinels() -> None:
     ]
 
 
+def test_parse_snmp_output_empty_unquoted_string_literal() -> None:
+    vbs = parse_snmp_output('.1.3.6.1.2.1.31.1.1.1.18.1 = ""\n')
+    assert vbs == [
+        SnmpVarBind(oid=".1.3.6.1.2.1.31.1.1.1.18.1", value_type="", value="")
+    ]
+
+
 def test_build_snmp_conf_v2c_v3_and_injection_guard() -> None:
     v2 = SnmpConfig(host="router.example.com", version="2c", community="ro-comm")
     assert build_snmp_conf(v2) == "defVersion 2c\ndefCommunity ro-comm\n"

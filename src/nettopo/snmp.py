@@ -89,7 +89,12 @@ def _finalize_varbind(oid: str, raw_chunks: list[str]) -> SnmpVarBind | None:
     if _is_sentinel_value(value):
         return None
 
-    if value_type == "STRING" and len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+    if (
+        value_type in {"STRING", ""}
+        and len(value) >= 2
+        and value[0] == '"'
+        and value[-1] == '"'
+    ):
         value = value[1:-1]
 
     return SnmpVarBind(oid=oid, value_type=value_type, value=value)

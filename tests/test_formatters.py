@@ -599,3 +599,22 @@ def test_cli_map_formats_per_device_and_validation(
     assert rc_bad_mac == 2
     assert "Configuration error" in capsys.readouterr().err
     mock_bad_crawl.assert_not_called()
+
+    # --layout dot switches Graphviz DOT output from default twopi to rankdir=LR
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+        rc_layout = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--format",
+                "dot",
+                "--layout",
+                "dot",
+                "--no-save",
+            ]
+        )
+    assert rc_layout == 0
+    assert "rankdir=LR;" in capsys.readouterr().out

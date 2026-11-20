@@ -14,6 +14,8 @@ from nettopo.topology import CrawledDevice, PinnedMac, TopologyMap
 from nettopo.vendors import format_vendor_model
 
 SUPPORTED_GRAPHVIZ_FORMATS: frozenset[str] = frozenset({"svg", "pdf"})
+SUPPORTED_DOT_LAYOUTS: tuple[str, ...] = ("twopi", "dot", "circo", "sfdp")
+DEFAULT_DOT_LAYOUT = "twopi"
 
 
 class GraphvizError(RuntimeError):
@@ -628,31 +630,64 @@ def _orient_links_from_seed(
     return ordered
 
 
-def format_topology_dot(topo: TopologyMap) -> str:
+def format_topology_dot(
+    topo: TopologyMap,
+    *,
+    layout: str = DEFAULT_DOT_LAYOUT,
+) -> str:
     """Render topology as a styled, seed-oriented Graphviz DOT undirected graph."""
+    if layout not in SUPPORTED_DOT_LAYOUTS:
+        raise ValueError(f"Unsupported Graphviz layout: {layout}")
+
     style_by_role = {
         "router": ("octagon", "#1d4ed8", "#1e3a8a", "#ffffff"),
         "switch": ("box", "#0f766e", "#134e4a", "#ffffff"),
         "ap": ("hexagon", "#b45309", "#78350f", "#ffffff"),
         "device": ("box", "#334155", "#0f172a", "#ffffff"),
     }
-    lines = [
-        "graph nettopo {",
-        "  rankdir=LR;",
-        '  pad="0.3";',
-        '  nodesep="0.45";',
-        '  ranksep="0.9";',
-        "  splines=true;",
-        '  node [fontname="sans-serif", fontsize=10, style="filled,rounded", margin="0.16,0.08"];',
-        '  edge [fontname="sans-serif", fontsize=9, color="#64748b", fontcolor="#334155"];',
-    ]
+    node_ids: dict[str, str] = {
+        dev.device_id: f"n{idx}" for idx, dev in enumerate(topo.devices)
+    }
+    seed_nid = node_ids.get(topo.seed_device_id)
+
+    lines = ["graph nettopo {"]
+    if layout == "dot":
+        lines.extend(
+            [
+                "  rankdir=LR;",
+                '  pad="0.3";',
+                '  nodesep="0.45";',
+                '  ranksep="0.9";',
+                "  splines=true;",
+            ]
+        )
+    else:
+        lines.append(f'  layout="{layout}";')
+        if layout == "twopi":
+            if seed_nid is not None:
+                lines.append(f'  root="{seed_nid}";')
+            lines.append('  ranksep="1.8";')
+        elif layout == "sfdp":
+            lines.append('  K="1.2";')
+        lines.extend(
+            [
+                '  pad="0.3";',
+                '  overlap="false";',
+                "  splines=true;",
+            ]
+        )
+
+    lines.extend(
+        [
+            '  node [fontname="sans-serif", fontsize=9, style="filled,rounded", margin="0.12,0.06"];',
+            '  edge [fontname="sans-serif", fontsize=8, color="#64748b", fontcolor="#334155"];',
+        ]
+    )
     matched_device_ids = {
         p.matched_device_id for p in topo.pinned_macs if p.matched_device_id
     }
-    node_ids: dict[str, str] = {}
-    for idx, dev in enumerate(topo.devices):
-        nid = f"n{idx}"
-        node_ids[dev.device_id] = nid
+    for dev in topo.devices:
+        nid = node_ids[dev.device_id]
         shape, fillcolor, bordercolor, fontcolor = style_by_role.get(
             dev.role, style_by_role["device"]
         )

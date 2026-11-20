@@ -15,6 +15,8 @@ from nettopo.config import ConfigError, SnmpConfig, load_snmp_config
 from nettopo.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
 from nettopo.formatters import format_csv, format_json, format_table
 from nettopo.map_formatters import (
+    DEFAULT_DOT_LAYOUT,
+    SUPPORTED_DOT_LAYOUTS,
     GraphvizError,
     compile_dot_bytes,
     compile_dot_file,
@@ -241,6 +243,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format (default: table; 'all' writes txt, json, mmd, dot, svg, and pdf)",
     )
     map_group.add_argument(
+        "--layout",
+        choices=list(SUPPORTED_DOT_LAYOUTS),
+        default=DEFAULT_DOT_LAYOUT,
+        help=f"Graphviz diagram layout engine for dot/svg/pdf/all (default: {DEFAULT_DOT_LAYOUT} concentric radial)",
+    )
+    map_group.add_argument(
         "--max-depth",
         type=int,
         default=None,
@@ -390,13 +398,13 @@ def _run_macs(args: argparse.Namespace) -> int:
     return 0
 
 
-def _render_map_format(topo, fmt: str) -> str:  # type: ignore[no-untyped-def]
+def _render_map_format(topo, fmt: str, *, dot_layout: str = DEFAULT_DOT_LAYOUT) -> str:  # type: ignore[no-untyped-def]
     if fmt == "json":
         return format_topology_json(topo)
     if fmt == "mermaid":
         return format_topology_mermaid(topo)
     if fmt == "dot":
-        return format_topology_dot(topo)
+        return format_topology_dot(topo, layout=dot_layout)
     return format_topology_table(topo)
 
 
@@ -466,7 +474,10 @@ def _run_map(args: argparse.Namespace) -> int:
             if path is None:
                 continue
             try:
-                _write_output_file(path, _render_map_format(topo, fmt))
+                _write_output_file(
+                    path,
+                    _render_map_format(topo, fmt, dot_layout=args.layout),
+                )
             except OSError as exc:
                 print(f"Output write error: {exc}", file=sys.stderr)
                 return 1
@@ -487,7 +498,7 @@ def _run_map(args: argparse.Namespace) -> int:
                 print(f"Saved output to {out_path}", file=sys.stderr)
         stdout_payload = format_topology_table(topo)
     elif args.format in _MAP_COMPILED_FORMATS:
-        dot_source = format_topology_dot(topo)
+        dot_source = format_topology_dot(topo, layout=args.layout)
         target_path = resolve_output_path(
             args.output,
             data_dir=data_dir,
@@ -514,7 +525,7 @@ def _run_map(args: argparse.Namespace) -> int:
             else None
         )
     else:
-        stdout_payload = _render_map_format(topo, args.format)
+        stdout_payload = _render_map_format(topo, args.format, dot_layout=args.layout)
         target_path = resolve_output_path(
             args.output,
             data_dir=data_dir,

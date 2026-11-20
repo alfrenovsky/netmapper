@@ -9,8 +9,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 ### `nettopo` Service (`docker-compose.yml`, `build/nettopo/Dockerfile`)
 - **Containerized Execution**: All builds, runtime SNMP discovery, and test execution run strictly inside Docker Compose containers (`nettopo:local`), requiring no host Python or host `net-snmp` tooling.
 - **Base & Runtime**: Built on `python:3.13-slim` with `uv` (copied from `ghcr.io/astral-sh/uv:latest`) and Debian `snmp` (`net-snmp` CLI utilities: `snmpbulkwalk`, `snmpwalk`, `snmpget`).
-- **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo`.
-- **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention) for exported outputs and loads optional `./project.env` (`required: false`) via `env_file`.
+- **BuildKit Caching**: Uses Docker BuildKit cache mounts for apt (`/var/cache/apt`, `/var/lib/apt`) and `uv` (`/root/.cache/uv`), running as unprivileged user `nettopo` (default UID/GID `1000:1000`, overridden at runtime via `--user "$(id -u):$(id -g)"` in `nettopo.sh` so files dumped to `/app/data` match host ownership).
+- **Volumes & Environment**: Mounts `./data/nettopo:/app/data` (following the `./data/<service>` convention, `NETTOPO_DATA_DIR=/app/data`) for direct in-container output dumps and loads optional `./project.env` (`required: false`) via `env_file`.
 
 ### SNMP Transport & Security (`src/nettopo/snmp.py`)
 - **Credentials Isolation**: Writes SNMPv2c/v3 credentials to an ephemeral `0o600` `snmp.conf` inside a `0o700` `TemporaryDirectory` passed via `SNMPCONFPATH` so secrets never appear in `argv` or `ps` output.
@@ -26,7 +26,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Correlation Modes (`--source`)**: `auto` (L2 FDB where present + ARP on interfaces without L2 FDB), `bridge`, `arp`, and `all`.
 
 ### Output Formatters & CLI (`src/nettopo/formatters.py`, `src/nettopo/cli.py`)
-- Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `-o/--output`, and `--debug`.
+- Entrypoint `nettopo macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `--data-dir`, `--no-save`, `-o/--output` (relative names resolve inside `/app/data`), and `--debug`. By default it dumps `<host>_macs.{txt,json,csv}` directly inside `/app/data` (`./data/nettopo`).
 
 ---
 
@@ -39,7 +39,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 ├── AGENTS.md                  # Architecture, workflows, and agent contribution guidelines
 ├── README.md                  # Setup, configuration, and usage documentation
 ├── docker-compose.yml         # Primary Compose service definition (loads project.env)
-├── nettopo.sh                 # Docker Compose launcher script (auto-build, -T on pipes, --test)
+├── nettopo.sh                 # Docker Compose launcher script (host UID/GID mapping, auto-build, --test)
 ├── project.env                # Active target & SNMP credentials (git-ignored, never committed)
 ├── project.env.sample         # Committed environment template with generic placeholders
 ├── pyproject.toml             # uv / hatchling package metadata & pytest configuration
@@ -79,6 +79,7 @@ Configuration uses **`project.env`** (never `.env`). Copy `project.env.sample` t
   - `NETTOPO_SNMP_TIMEOUT`, `NETTOPO_SNMP_RETRIES`, `NETTOPO_SNMP_MAX_REPETITIONS`, `NETTOPO_SNMP_WALK_MODE` (`bulk` or `next`).
 - **SNMPv2c**: `NETTOPO_SNMP_COMMUNITY`.
 - **SNMPv3**: `NETTOPO_SNMP_V3_USER`, `NETTOPO_SNMP_V3_LEVEL` (`noAuthNoPriv`, `authNoPriv`, `authPriv`), `NETTOPO_SNMP_V3_AUTH_PROTOCOL`, `NETTOPO_SNMP_V3_AUTH_PASS`, `NETTOPO_SNMP_V3_PRIV_PROTOCOL`, `NETTOPO_SNMP_V3_PRIV_PASS`, `NETTOPO_SNMP_V3_CONTEXT`.
+- **Storage**: `NETTOPO_DATA_DIR` (default: `/app/data`).
 - **Precedence**: CLI flags > container environment (`project.env`) > explicit `--env-file` > defaults.
 
 ---
@@ -93,20 +94,22 @@ cp project.env.sample project.env
 ./nettopo.sh --build
 docker compose build
 
-# 3. Discover MAC addresses per port
+# 3. Discover MAC addresses per port (prints and dumps directly into /app/data -> ./data/nettopo/)
 ./nettopo.sh macs
 ./nettopo.sh macs --summary
 ./nettopo.sh macs --source auto --debug
 docker compose run --rm nettopo macs
 
-# 4. Export JSON or CSV into ./data/nettopo/ (nettopo.sh adds -T automatically when piped)
-./nettopo.sh macs --format json > data/nettopo/macs.json
-./nettopo.sh macs --format csv  > data/nettopo/macs.csv
-docker compose run --rm -T nettopo macs --format json > data/nettopo/macs.json
+# 4. Dump JSON or CSV directly inside /app/data (host ./data/nettopo/)
+./nettopo.sh macs --format json
+./nettopo.sh macs --format csv
+./nettopo.sh macs --format json -o macs.json
+./nettopo.sh macs --no-save
+docker compose run --rm nettopo macs --format json
 
 # 5. Run test suite inside the container
 ./nettopo.sh --test
-docker compose run --rm --entrypoint pytest nettopo -v
+docker compose run --rm --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cache -v
 ```
 
 ---

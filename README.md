@@ -90,6 +90,7 @@ NETTOPO_SNMP_V3_CONTEXT=
 | `NETTOPO_SNMP_RETRIES` | `2` | Number of SNMP retries |
 | `NETTOPO_SNMP_MAX_REPETITIONS` | `25` | `snmpbulkwalk` max-repetitions |
 | `NETTOPO_SNMP_WALK_MODE` | `bulk` | `bulk` (`snmpbulkwalk`) or `next` (`snmpwalk`) |
+| `NETTOPO_DATA_DIR` | `/app/data` | In-container output directory (mounted from `./data/nettopo`) |
 
 **Precedence**: CLI flags > container environment (`project.env`) > explicit `--env-file` > defaults.
 
@@ -97,10 +98,12 @@ NETTOPO_SNMP_V3_CONTEXT=
 
 ## Usage
 
+By default, `nettopo macs` dumps the output directly inside `/app/data` (host `./data/nettopo/<host>_macs.{txt,json,csv}`) with files owned by your host user, while also printing to stdout. Pass `-o <filename>` to choose a filename inside `/app/data` (suppressing stdout), or `--no-save` to print to stdout only.
+
 ### Using `./nettopo.sh`
 
 ```bash
-# Discover MAC addresses per port (default table view)
+# Discover MAC addresses per port (prints table and dumps data/nettopo/<host>_macs.txt)
 ./nettopo.sh macs
 
 # Compact one-row-per-port summary with MAC counts
@@ -122,12 +125,15 @@ NETTOPO_SNMP_V3_CONTEXT=
 # Override connection parameters on the fly
 ./nettopo.sh macs --host router.example.com --snmp-version 2c --community public
 
-# Export JSON or CSV into ./data/nettopo/ (automatically passes -T when piped)
-./nettopo.sh macs --format json > data/nettopo/macs.json
-./nettopo.sh macs --format csv  > data/nettopo/macs.csv
+# Dump JSON or CSV directly inside /app/data (host ./data/nettopo/<host>_macs.{json,csv})
+./nettopo.sh macs --format json
+./nettopo.sh macs --format csv
 
-# Or write directly inside the container's mounted /app/data directory
-./nettopo.sh macs --format json -o /app/data/macs.json
+# Dump to a custom filename inside /app/data (host ./data/nettopo/macs.json)
+./nettopo.sh macs --format json -o macs.json
+
+# Print to stdout without writing a file into /app/data
+./nettopo.sh macs --no-save
 
 # Rebuild the Docker image or run the containerized test suite
 ./nettopo.sh --build
@@ -139,8 +145,9 @@ NETTOPO_SNMP_V3_CONTEXT=
 ```bash
 docker compose build
 docker compose run --rm nettopo macs
-docker compose run --rm -T nettopo macs --format json > data/nettopo/macs.json
-docker compose run --rm --entrypoint pytest nettopo -v
+docker compose run --rm nettopo macs --format json
+docker compose run --rm nettopo macs --format json -o macs.json
+docker compose run --rm --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cache -v
 ```
 
 ---

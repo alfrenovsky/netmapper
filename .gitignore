@@ -1,0 +1,17 @@
+# Environment files (project.env must never be committed)
+*.env
+.env
+.env.*
+!*.env.sample
+
+# Local runtime/export data
+data/
+
+# Python artifacts & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/

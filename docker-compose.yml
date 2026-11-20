@@ -1,0 +1,11 @@
+services:
+  nettopo:
+    build:
+      context: .
+      dockerfile: build/nettopo/Dockerfile
+    image: nettopo:local
+    env_file:
+      - path: ./project.env
+        required: false
+    volumes:
+      - ./data:/app/data

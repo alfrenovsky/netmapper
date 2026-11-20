@@ -85,6 +85,7 @@ NETTOPO_SNMP_V3_CONTEXT=
 | `NETTOPO_SNMP_PORT` | `161` | Target SNMP UDP port |
 | `NETTOPO_SNMP_VERSION` | `2c` | SNMP version (`2c` or `3`) |
 | `NETTOPO_SNMP_COMMUNITY` | *(v2c required)* | SNMPv2c community string |
+| `NETTOPO_SNMP_FALLBACK_COMMUNITIES` | *(empty)* | Optional comma-separated fallback SNMPv2c communities when the primary fails (also via repeatable `--fallback-community`) |
 | `NETTOPO_SNMP_V3_USER` | *(v3 required)* | SNMPv3 security username |
 | `NETTOPO_SNMP_V3_LEVEL` | `authPriv` | `noAuthNoPriv`, `authNoPriv`, or `authPriv` |
 | `NETTOPO_SNMP_V3_AUTH_PROTOCOL` | `SHA-256` | `MD5`, `SHA`, `SHA-224`, `SHA-256`, `SHA-384`, `SHA-512` |

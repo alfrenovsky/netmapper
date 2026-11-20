@@ -89,7 +89,7 @@ Configuration uses **`project.env`** (never `.env`). Copy `project.env.sample` t
   - `NETTOPO_SNMP_PORT`: UDP port (default: `161`).
   - `NETTOPO_SNMP_VERSION`: `2c` or `3` (default: `2c`).
   - `NETTOPO_SNMP_TIMEOUT`, `NETTOPO_SNMP_RETRIES`, `NETTOPO_SNMP_MAX_REPETITIONS`, `NETTOPO_SNMP_WALK_MODE` (`bulk` or `next`).
-- **SNMPv2c**: `NETTOPO_SNMP_COMMUNITY`.
+- **SNMPv2c**: `NETTOPO_SNMP_COMMUNITY`, optional comma-separated `NETTOPO_SNMP_FALLBACK_COMMUNITIES` (also via repeatable `--fallback-community` CLI flag).
 - **SNMPv3**: `NETTOPO_SNMP_V3_USER`, `NETTOPO_SNMP_V3_LEVEL` (`noAuthNoPriv`, `authNoPriv`, `authPriv`), `NETTOPO_SNMP_V3_AUTH_PROTOCOL`, `NETTOPO_SNMP_V3_AUTH_PASS`, `NETTOPO_SNMP_V3_PRIV_PROTOCOL`, `NETTOPO_SNMP_V3_PRIV_PASS`, `NETTOPO_SNMP_V3_CONTEXT`.
 - **Storage**: `NETTOPO_DATA_DIR` (default: `/app/data`).
 - **Precedence**: CLI flags > container environment (`project.env`) > explicit `--env-file` > defaults.

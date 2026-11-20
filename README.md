@@ -152,7 +152,10 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 
 # Exclude APs or fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik switches
 ./nettopo.sh map --switches-only
-./nettopo.sh map --probe-arp --max-depth 4 --workers 4
+./nettopo.sh map --probe-arp --workers 4
+
+# Crawl depth is unlimited by default; cap it explicitly if needed
+./nettopo.sh map --max-depth 3
 
 # Dump a single map format (json | mermaid | dot | svg | pdf) or custom output stem
 ./nettopo.sh map --format mermaid

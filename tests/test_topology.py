@@ -1,0 +1,438 @@
+"""Tests for multi-device SNMP topology crawling and link inference."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from nettopo.config import SnmpConfig
+from nettopo.mibs import (
+    OID_DOT1D_BASE_BRIDGE_ADDRESS,
+    OID_DOT1D_BASE_PORT_IFINDEX,
+    OID_DOT1D_TP_FDB_PORT,
+    OID_DOT1D_TP_FDB_STATUS,
+    OID_DOT1Q_TP_FDB_PORT,
+    OID_DOT1Q_TP_FDB_STATUS,
+    OID_IF_NAME,
+    OID_IF_OPER_STATUS,
+    OID_IF_PHYS_ADDRESS,
+    OID_IP_NET_TO_MEDIA_PHYS,
+    OID_IP_NET_TO_MEDIA_TYPE,
+    OID_LLDP_LOC_PORT_DESC,
+    OID_LLDP_REM_CHASSIS_ID,
+    OID_LLDP_REM_CHASSIS_SUBTYPE,
+    OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE,
+    OID_LLDP_REM_PORT_DESC,
+    OID_LLDP_REM_SYS_NAME,
+    OID_MTXR_NEIGHBOR_IDENTITY,
+    OID_MTXR_NEIGHBOR_IFINDEX,
+    OID_MTXR_NEIGHBOR_IP,
+    OID_MTXR_NEIGHBOR_MAC,
+    OID_MTXR_NEIGHBOR_PLATFORM,
+    OID_MTXR_NEIGHBOR_VERSION,
+    OID_SYS_DESCR,
+    OID_SYS_NAME,
+    OID_SYS_OBJECT_ID,
+)
+from nettopo.snmp import SnmpTimeoutError, SnmpVarBind
+from nettopo.topology import crawl_topology
+
+
+def _mac_to_oid_suffix(mac: str) -> str:
+    return ".".join(str(int(part, 16)) for part in mac.split(":"))
+
+
+def _mac_to_hex(mac: str) -> str:
+    return " ".join(part.upper() for part in mac.split(":"))
+
+
+class MultiFakeSnmpClient:
+    """Per-host fake SNMP client routing requests by config.host."""
+
+    def __init__(
+        self,
+        config: SnmpConfig,
+        devices_by_host: dict[str, dict[str, object]],
+    ) -> None:
+        self.config = config
+        self.debug = False
+        self._devices = devices_by_host
+
+    def get(
+        self, oids: Sequence[str], *, hex_strings: bool = False
+    ) -> list[SnmpVarBind]:
+        dev = self._devices.get(self.config.host)
+        if dev is None:
+            raise SnmpTimeoutError(f"Timeout polling {self.config.host}")
+        scalars: dict[str, SnmpVarBind] = dev["scalars"]  # type: ignore[assignment]
+        return [scalars[oid] for oid in oids if oid in scalars]
+
+    def walk(
+        self,
+        oid: str,
+        *,
+        hex_strings: bool = False,
+        community_override: str | None = None,
+        context_override: str | None = None,
+    ) -> list[SnmpVarBind]:
+        dev = self._devices.get(self.config.host)
+        if dev is None:
+            raise SnmpTimeoutError(f"Timeout polling {self.config.host}")
+        walks: dict[str, list[SnmpVarBind]] = dev["walks"]  # type: ignore[assignment]
+        return walks.get(oid, [])
+
+
+def _make_swos_device(
+    *,
+    name: str,
+    chassis_mac: str,
+    ports: dict[int, tuple[str, str]],
+    fdb: list[tuple[int, str]],
+    descr: str = "CSS326-24G-2S+ SwOS v2.18",
+) -> dict[str, object]:
+    scalars = {
+        OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", name),
+        OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", descr),
+        OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.2"),
+        OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+            OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(chassis_mac)
+        ),
+    }
+    if_names = []
+    if_statuses = []
+    if_phys = []
+    bports = []
+    for idx, (pname, pmac) in ports.items():
+        if_names.append(SnmpVarBind(f"{OID_IF_NAME}.{idx}", "STRING", pname))
+        if_statuses.append(SnmpVarBind(f"{OID_IF_OPER_STATUS}.{idx}", "INTEGER", "1"))
+        if_phys.append(SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.{idx}", "Hex-STRING", _mac_to_hex(pmac)))
+        bports.append(SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.{idx}", "INTEGER", str(idx)))
+
+    fdb_ports = []
+    fdb_statuses = []
+    for port_idx, mac in fdb:
+        suffix = _mac_to_oid_suffix(mac)
+        fdb_ports.append(SnmpVarBind(f"{OID_DOT1D_TP_FDB_PORT}.{suffix}", "INTEGER", str(port_idx)))
+        fdb_statuses.append(SnmpVarBind(f"{OID_DOT1D_TP_FDB_STATUS}.{suffix}", "INTEGER", "3"))
+
+    return {
+        "scalars": scalars,
+        "walks": {
+            OID_IF_NAME: if_names,
+            OID_IF_OPER_STATUS: if_statuses,
+            OID_IF_PHYS_ADDRESS: if_phys,
+            OID_DOT1D_BASE_PORT_IFINDEX: bports,
+            OID_DOT1D_TP_FDB_PORT: fdb_ports,
+            OID_DOT1D_TP_FDB_STATUS: fdb_statuses,
+        },
+    }
+
+
+def test_multihop_swos_chain_and_arp_enrichment_no_shortcuts() -> None:
+    # Chain: Router(10.0.0.1):ether9 <-> SW1(10.0.0.2):SFP2 / Port23 <-> SW2(10.0.0.3):SFP1 / Port24 <-> SW3(10.0.0.4):SFP1
+    # Plus RouterOS mirrors SW1, SW2, SW3 into BOTH lldpRemTable and mtxrNeighborTable AND has BR_LAN ARP!
+    rtr_mac = "74:4d:28:c1:57:72"
+    sw1_mac = "18:fd:74:56:a6:55"
+    sw2_mac = "18:fd:74:56:8a:7d"
+    sw3_mac = "18:fd:74:56:98:e6"
+    pc_mac = "b4:2e:99:cb:6d:ce"
+    unreach_mac = "de:ad:be:ef:00:01"
+
+    router_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "MainRouter"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+            OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+            ),
+        },
+        "walks": {
+            OID_IF_NAME: [
+                SnmpVarBind(f"{OID_IF_NAME}.9", "STRING", "ether9_LAN"),
+                SnmpVarBind(f"{OID_IF_NAME}.20", "STRING", "BR_LAN"),
+            ],
+            OID_IF_OPER_STATUS: [
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.9", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.20", "INTEGER", "1"),
+            ],
+            OID_IF_PHYS_ADDRESS: [
+                SnmpVarBind(f"{OID_IF_PHYS_ADDRESS}.9", "Hex-STRING", _mac_to_hex(rtr_mac)),
+            ],
+            OID_DOT1D_BASE_PORT_IFINDEX: [
+                SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.9", "INTEGER", "9"),
+            ],
+            OID_DOT1Q_TP_FDB_PORT: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw1_mac)}", "INTEGER", "9"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw2_mac)}", "INTEGER", "9"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw3_mac)}", "INTEGER", "9"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(unreach_mac)}", "INTEGER", "9"),
+            ],
+            OID_DOT1Q_TP_FDB_STATUS: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw1_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw2_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw3_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(unreach_mac)}", "INTEGER", "3"),
+            ],
+            OID_IP_NET_TO_MEDIA_PHYS: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.20.10.0.0.2", "Hex-STRING", _mac_to_hex(sw1_mac)),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.20.10.0.0.3", "Hex-STRING", _mac_to_hex(sw2_mac)),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.20.10.0.0.4", "Hex-STRING", _mac_to_hex(sw3_mac)),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.20.10.0.0.99", "Hex-STRING", _mac_to_hex(pc_mac)),
+            ],
+            OID_IP_NET_TO_MEDIA_TYPE: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.20.10.0.0.2", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.20.10.0.0.3", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.20.10.0.0.4", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.20.10.0.0.99", "INTEGER", "3"),
+            ],
+            # RouterOS mirrors all 3 switches into LLDP on port 9 AND mtxrNeighbor
+            OID_LLDP_LOC_PORT_DESC: [SnmpVarBind(f"{OID_LLDP_LOC_PORT_DESC}.9", "STRING", "ether9_LAN")],
+            OID_LLDP_REM_CHASSIS_SUBTYPE: [
+                SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.0.9.1", "INTEGER", "4"),
+                SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.0.9.2", "INTEGER", "4"),
+                SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.0.9.3", "INTEGER", "4"),
+            ],
+            OID_LLDP_REM_CHASSIS_ID: [
+                SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_ID}.0.9.1", "Hex-STRING", _mac_to_hex(sw1_mac)),
+                SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_ID}.0.9.2", "Hex-STRING", _mac_to_hex(sw2_mac)),
+                SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_ID}.0.9.3", "Hex-STRING", _mac_to_hex(sw3_mac)),
+            ],
+            OID_LLDP_REM_SYS_NAME: [
+                SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.0.9.1", "STRING", "SW-EDGE-1"),
+                SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.0.9.2", "STRING", "SW-EDGE-2"),
+                SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.0.9.3", "STRING", "SW-EDGE-3"),
+            ],
+            OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE: [
+                SnmpVarBind(f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.9.1.1.4.10.0.0.2", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.9.2.1.4.10.0.0.3", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.9.3.1.4.10.0.0.4", "INTEGER", "1"),
+            ],
+            OID_MTXR_NEIGHBOR_IP: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.0.50"),
+            ],
+            OID_MTXR_NEIGHBOR_MAC: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(unreach_mac)),
+            ],
+            OID_MTXR_NEIGHBOR_IDENTITY: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "SW-UNREACHABLE"),
+            ],
+            OID_MTXR_NEIGHBOR_PLATFORM: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_PLATFORM}.1", "STRING", "MikroTik"),
+            ],
+            OID_MTXR_NEIGHBOR_VERSION: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_VERSION}.1", "STRING", "2.18"),
+            ],
+            OID_MTXR_NEIGHBOR_IFINDEX: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "9"),
+            ],
+        },
+    }
+
+    sw1 = _make_swos_device(
+        name="SW-EDGE-1",
+        chassis_mac=sw1_mac,
+        ports={1: ("SFP2", "18:fd:74:56:a6:56"), 23: ("Port23", "18:fd:74:56:a6:6d")},
+        fdb=[
+            (1, rtr_mac),
+            (23, sw2_mac),
+            (23, sw3_mac),
+            (23, pc_mac),
+        ],
+    )
+    sw2 = _make_swos_device(
+        name="SW-EDGE-2",
+        chassis_mac=sw2_mac,
+        ports={1: ("SFP1", "18:fd:74:56:8a:7e"), 24: ("Port24", "18:fd:74:56:8a:96")},
+        fdb=[
+            (1, rtr_mac),
+            (1, sw1_mac),
+            (24, sw3_mac),
+            (24, pc_mac),
+            (24, unreach_mac),
+        ],
+    )
+    sw3 = _make_swos_device(
+        name="SW-EDGE-3",
+        chassis_mac=sw3_mac,
+        ports={1: ("SFP1", "18:fd:74:56:98:e7"), 19: ("Port19-PC", "18:fd:74:56:98:fa")},
+        fdb=[
+            (1, rtr_mac),
+            (1, sw1_mac),
+            (1, sw2_mac),
+            (19, pc_mac),
+            (19, unreach_mac),
+        ],
+    )
+
+    devices_by_host = {
+        "10.0.0.1": router_dev,
+        "10.0.0.2": sw1,
+        "10.0.0.3": sw2,
+        "10.0.0.4": sw3,
+    }
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        workers=2,
+    )
+
+    assert [d.device_id for d in topo.devices] == [
+        "MainRouter",
+        "SW-EDGE-1",
+        "SW-EDGE-2",
+        "SW-EDGE-3",
+    ]
+    assert [d.role for d in topo.devices] == ["router", "switch", "switch", "switch"]
+
+    # Exact linear chain without transitive Router -> SW2 or Router -> SW3 shortcuts
+    link_tuples = {
+        (lnk.src_device_id, lnk.src_port, lnk.dst_device_id, lnk.dst_port)
+        for lnk in topo.links
+    }
+    assert link_tuples == {
+        ("MainRouter", "ether9_LAN", "SW-EDGE-1", "SFP2"),
+        ("SW-EDGE-1", "Port23", "SW-EDGE-2", "SFP1"),
+        ("SW-EDGE-2", "Port24", "SW-EDGE-3", "SFP1"),
+    }
+
+    # Global ARP enrichment populated PC IP onto SW-EDGE-3 Port19-PC
+    sw3_dev = next(d for d in topo.devices if d.device_id == "SW-EDGE-3")
+    port19 = next(p for p in sw3_dev.discovery.ports if p.interface.name == "Port19-PC")
+    assert port19.entries[0].mac == pc_mac
+    assert port19.entries[0].ips == ("10.0.0.99",)
+
+    # Unreachable neighbor attributed to most-specific port: SW-EDGE-3:Port19-PC (2 MACs) rather than MainRouter:ether9_LAN
+    assert len(topo.unreachable) == 1
+    assert topo.unreachable[0].host == "10.0.0.50"
+    assert topo.unreachable[0].seen_on_device_id == "SW-EDGE-3"
+    assert topo.unreachable[0].seen_on_port == "Port19-PC"
+
+
+def test_unmanaged_segment_detection_and_duplicate_name_disambiguation() -> None:
+    # Three devices connected through one shared unmanaged switch
+    rtr_mac = "aa:00:00:00:00:01"
+    sw_a_mac = "aa:00:00:00:00:02"
+    sw_b_mac = "aa:00:00:00:00:03"
+    ap_mac = "aa:00:00:00:00:04"
+
+    router_dev = {
+        "scalars": {
+            OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "Core"),
+            OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS RB1100x4"),
+            OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+            OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+            ),
+        },
+        "walks": {
+            OID_IF_NAME: [
+                SnmpVarBind(f"{OID_IF_NAME}.6", "STRING", "ether6"),
+                SnmpVarBind(f"{OID_IF_NAME}.7", "STRING", "ether7"),
+            ],
+            OID_IF_OPER_STATUS: [
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.6", "INTEGER", "1"),
+                SnmpVarBind(f"{OID_IF_OPER_STATUS}.7", "INTEGER", "1"),
+            ],
+            OID_DOT1D_BASE_PORT_IFINDEX: [
+                SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.6", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.7", "INTEGER", "7"),
+            ],
+            OID_DOT1Q_TP_FDB_PORT: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw_a_mac)}", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw_b_mac)}", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(ap_mac)}", "INTEGER", "7"),
+            ],
+            OID_DOT1Q_TP_FDB_STATUS: [
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw_a_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw_b_mac)}", "INTEGER", "3"),
+                SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(ap_mac)}", "INTEGER", "3"),
+            ],
+            OID_IP_NET_TO_MEDIA_PHYS: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.7.10.0.0.10", "Hex-STRING", _mac_to_hex(ap_mac)),
+            ],
+            OID_IP_NET_TO_MEDIA_TYPE: [
+                SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_TYPE}.7.10.0.0.10", "INTEGER", "3"),
+            ],
+            OID_MTXR_NEIGHBOR_IP: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.0.2"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.2", "IpAddress", "10.0.0.3"),
+                # Also advertise Core's own extra IP to test MAC-based dedup
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.3", "IpAddress", "10.0.0.99"),
+            ],
+            OID_MTXR_NEIGHBOR_MAC: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(sw_a_mac)),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.2", "Hex-STRING", _mac_to_hex(sw_b_mac)),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.3", "Hex-STRING", _mac_to_hex(rtr_mac)),
+            ],
+            OID_MTXR_NEIGHBOR_IDENTITY: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "MikroTik"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.2", "STRING", "MikroTik"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.3", "STRING", "Core"),
+            ],
+            OID_MTXR_NEIGHBOR_IFINDEX: [
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.2", "INTEGER", "6"),
+                SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.3", "INTEGER", "6"),
+            ],
+        },
+    }
+
+    sw_a = _make_swos_device(
+        name="MikroTik",
+        chassis_mac=sw_a_mac,
+        ports={1: ("SFP1", sw_a_mac)},
+        fdb=[(1, rtr_mac), (1, sw_b_mac)],
+    )
+    sw_b = _make_swos_device(
+        name="MikroTik",
+        chassis_mac=sw_b_mac,
+        ports={1: ("SFP1", sw_b_mac)},
+        fdb=[(1, rtr_mac), (1, sw_a_mac)],
+    )
+    # AP discovered via --probe-arp
+    ap = _make_swos_device(
+        name="AP-1",
+        chassis_mac=ap_mac,
+        ports={1: ("ether1", ap_mac)},
+        fdb=[],
+        descr="RouterOS RBwAPG-5HacT2HnD",
+    )
+    ap["scalars"][OID_SYS_OBJECT_ID] = SnmpVarBind(  # type: ignore[index]
+        OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"
+    )
+
+    devices_by_host = {
+        "10.0.0.1": router_dev,
+        "10.0.0.2": sw_a,
+        "10.0.0.3": sw_b,
+        "10.0.0.10": ap,
+    }
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+
+    topo_with_ap = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        probe_arp=True,
+    )
+    ids = {d.device_id for d in topo_with_ap.devices}
+    assert ids == {"Core", "MikroTik@10.0.0.2", "MikroTik@10.0.0.3", "AP-1"}
+    assert len(topo_with_ap.unmanaged_segments) == 1
+    assert topo_with_ap.unmanaged_segments[0].segment_id == "unmanaged-1"
+    assert len(topo_with_ap.unmanaged_segments[0].members) == 3
+
+    # AP attached via one-sided fallback on Core:ether7
+    ap_links = [lnk for lnk in topo_with_ap.links if lnk.dst_device_id == "AP-1"]
+    assert len(ap_links) == 1
+    assert ap_links[0].src_device_id == "Core"
+    assert ap_links[0].src_port == "ether7"
+
+    # --switches-only drops AP-1
+    topo_sw_only = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        probe_arp=True,
+        switches_only=True,
+    )
+    assert all(d.role != "ap" for d in topo_sw_only.devices)
+    assert "AP-1" not in {d.device_id for d in topo_sw_only.devices}

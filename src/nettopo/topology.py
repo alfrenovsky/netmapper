@@ -1,0 +1,973 @@
+"""Multi-device SNMP topology crawler and FDB direct-hop link inference."""
+
+from __future__ import annotations
+
+import ipaddress
+import sys
+from collections import defaultdict
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
+from typing import TextIO
+
+from nettopo.config import SnmpConfig
+from nettopo.discovery import (
+    DiscoveryResult,
+    InterfaceInfo,
+    MacEntry,
+    PortMacs,
+    SnmpClientProtocol,
+    discover_port_macs,
+    natural_sort_key,
+)
+from nettopo.mibs import (
+    OID_CDP_CACHE_ADDRESS,
+    OID_CDP_CACHE_DEVICE_ID,
+    OID_CDP_CACHE_DEVICE_PORT,
+    OID_CDP_CACHE_PLATFORM,
+    OID_DOT1D_BASE_BRIDGE_ADDRESS,
+    OID_LLDP_LOC_PORT_DESC,
+    OID_LLDP_LOC_PORT_ID,
+    OID_LLDP_REM_CHASSIS_ID,
+    OID_LLDP_REM_CHASSIS_SUBTYPE,
+    OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE,
+    OID_LLDP_REM_PORT_DESC,
+    OID_LLDP_REM_PORT_ID,
+    OID_LLDP_REM_SYS_DESC,
+    OID_LLDP_REM_SYS_NAME,
+    OID_MTXR_NEIGHBOR_IDENTITY,
+    OID_MTXR_NEIGHBOR_IFINDEX,
+    OID_MTXR_NEIGHBOR_IP,
+    OID_MTXR_NEIGHBOR_MAC,
+    OID_MTXR_NEIGHBOR_PLATFORM,
+    OID_MTXR_NEIGHBOR_VERSION,
+    OID_SYS_OBJECT_ID,
+    NeighborEntry,
+    normalize_mac,
+    parse_cdp_neighbors,
+    parse_lldp_neighbors,
+    parse_mikrotik_neighbors,
+)
+from nettopo.snmp import NetSnmpClient, SnmpError
+
+ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
+
+_L2_SOURCES = frozenset({"qbridge", "bridge", "cisco-vlan"})
+_SWITCH_KEYWORDS = ("swos", "crs", "css", "catalyst", "procurve", "switch")
+_AP_KEYWORDS = ("rbwap", "rb951", "rb952", "rb962", "hap", "cap", "uap", "access point")
+_ROUTER_KEYWORDS = ("routeros", "rb1100", "ccr", "vyos", "frr", "cisco ios")
+
+
+@dataclass(frozen=True)
+class CrawledDevice:
+    """Single SNMP-managed device polled during topology discovery."""
+
+    device_id: str
+    mgmt_ip: str
+    all_ips: tuple[str, ...]
+    chassis_mac: str | None
+    own_macs: frozenset[str]
+    role: str
+    discovery: DiscoveryResult
+    neighbors: tuple[NeighborEntry, ...]
+    depth: int
+
+
+@dataclass(frozen=True)
+class TopologyLink:
+    """Inferred physical or logical link between two topology nodes."""
+
+    src_device_id: str
+    src_port: str
+    dst_device_id: str
+    dst_port: str
+    method: str
+
+
+@dataclass(frozen=True)
+class UnmanagedSegment:
+    """Shared L2 segment connecting 3+ managed ports via an unmanaged switch/hub."""
+
+    segment_id: str
+    members: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class UnreachableNeighbor:
+    """Discovered neighbor that could not be polled over SNMP."""
+
+    host: str | None
+    name: str | None
+    mac: str | None
+    platform: str | None
+    protocol: str
+    seen_on_device_id: str
+    seen_on_port: str
+    error: str
+
+
+@dataclass(frozen=True)
+class TopologyMap:
+    """Complete multi-device network topology graph."""
+
+    seed_host: str
+    seed_device_id: str
+    devices: tuple[CrawledDevice, ...]
+    links: tuple[TopologyLink, ...]
+    unmanaged_segments: tuple[UnmanagedSegment, ...]
+    unreachable: tuple[UnreachableNeighbor, ...]
+
+
+def _is_pollable_ip(value: str | None) -> bool:
+    if not value:
+        return False
+    try:
+        addr = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return False
+    if (
+        addr.is_unspecified
+        or addr.is_loopback
+        or addr.is_multicast
+        or addr.is_link_local
+    ):
+        return False
+    return True
+
+
+def classify_device_role(
+    discovery: DiscoveryResult, *, is_seed: bool = False
+) -> str:
+    """Classify a device as router, switch, ap, or device from SNMP metadata."""
+    sys_oid = (discovery.device.sys_object_id or "").strip()
+    descr = (discovery.device.sys_descr or "").lower()
+    has_arp = any(
+        entry.source == "arp"
+        for port in discovery.ports
+        for entry in port.entries
+    )
+    has_l2 = any(
+        entry.source in _L2_SOURCES
+        for port in discovery.ports
+        for entry in port.entries
+    )
+
+    if sys_oid == ".1.3.6.1.4.1.14988.2" or any(k in descr for k in _SWITCH_KEYWORDS):
+        return "switch"
+    if any(k in descr for k in _AP_KEYWORDS):
+        return "ap"
+    if is_seed and has_arp:
+        return "router"
+    if has_arp and any(k in descr for k in _ROUTER_KEYWORDS):
+        return "router"
+    if has_arp and not has_l2:
+        return "router"
+    if has_l2:
+        return "switch"
+    return "device"
+
+
+def _resolve_neighbor_interfaces(
+    neighbors: Sequence[NeighborEntry],
+    interfaces: Sequence[InterfaceInfo],
+) -> tuple[NeighborEntry, ...]:
+    by_idx = {iface.if_index: iface for iface in interfaces}
+    by_name: dict[str, InterfaceInfo] = {}
+    for iface in interfaces:
+        by_name[iface.name.lower()] = iface
+        if iface.descr:
+            by_name.setdefault(iface.descr.lower(), iface)
+
+    resolved: list[NeighborEntry] = []
+    for nbr in neighbors:
+        if_index = nbr.local_if_index
+        port_name = nbr.local_port_name
+        if if_index is not None and port_name is None and if_index in by_idx:
+            port_name = by_idx[if_index].name
+        elif port_name is not None and if_index is None:
+            match = by_name.get(port_name.lower())
+            if match is not None:
+                if_index = match.if_index
+                port_name = match.name
+        resolved.append(
+            replace(nbr, local_if_index=if_index, local_port_name=port_name)
+        )
+    return tuple(resolved)
+
+
+def _poll_neighbors(
+    client: SnmpClientProtocol, *, sys_object_id: str | None
+) -> list[NeighborEntry]:
+    entries: list[NeighborEntry] = []
+
+    # LLDP-MIB: probe remChassisIdSubtype first to skip 8 walks when unsupported
+    try:
+        rem_chassis_subtypes = client.walk(OID_LLDP_REM_CHASSIS_SUBTYPE)
+    except SnmpError:
+        rem_chassis_subtypes = []
+    if rem_chassis_subtypes:
+        entries.extend(
+            parse_lldp_neighbors(
+                loc_port_id_vbs=client.walk(OID_LLDP_LOC_PORT_ID),
+                loc_port_desc_vbs=client.walk(OID_LLDP_LOC_PORT_DESC),
+                rem_chassis_subtype_vbs=rem_chassis_subtypes,
+                rem_chassis_id_vbs=client.walk(
+                    OID_LLDP_REM_CHASSIS_ID, hex_strings=True
+                ),
+                rem_port_id_vbs=client.walk(OID_LLDP_REM_PORT_ID),
+                rem_port_desc_vbs=client.walk(OID_LLDP_REM_PORT_DESC),
+                rem_sys_name_vbs=client.walk(OID_LLDP_REM_SYS_NAME),
+                rem_sys_desc_vbs=client.walk(OID_LLDP_REM_SYS_DESC),
+                rem_man_addr_vbs=client.walk(OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE),
+            )
+        )
+
+    # CISCO-CDP-MIB: probe cdpCacheDeviceId first
+    try:
+        cdp_dev_ids = client.walk(OID_CDP_CACHE_DEVICE_ID)
+    except SnmpError:
+        cdp_dev_ids = []
+    if cdp_dev_ids:
+        entries.extend(
+            parse_cdp_neighbors(
+                addr_vbs=client.walk(OID_CDP_CACHE_ADDRESS, hex_strings=True),
+                dev_id_vbs=cdp_dev_ids,
+                dev_port_vbs=client.walk(OID_CDP_CACHE_DEVICE_PORT),
+                platform_vbs=client.walk(OID_CDP_CACHE_PLATFORM),
+            )
+        )
+
+    # MIKROTIK-MIB mtxrNeighborTable (RouterOS devices)
+    if (sys_object_id or "").startswith(".1.3.6.1.4.1.14988."):
+        try:
+            mtxr_macs = client.walk(OID_MTXR_NEIGHBOR_MAC, hex_strings=True)
+        except SnmpError:
+            mtxr_macs = []
+        if mtxr_macs:
+            entries.extend(
+                parse_mikrotik_neighbors(
+                    ip_vbs=client.walk(OID_MTXR_NEIGHBOR_IP),
+                    mac_vbs=mtxr_macs,
+                    version_vbs=client.walk(OID_MTXR_NEIGHBOR_VERSION),
+                    platform_vbs=client.walk(OID_MTXR_NEIGHBOR_PLATFORM),
+                    identity_vbs=client.walk(OID_MTXR_NEIGHBOR_IDENTITY),
+                    ifindex_vbs=client.walk(OID_MTXR_NEIGHBOR_IFINDEX),
+                )
+            )
+
+    return entries
+
+
+def _poll_single_device(
+    host: str,
+    base_config: SnmpConfig,
+    factory: ClientFactory,
+    *,
+    depth: int,
+    is_seed: bool,
+    include_self: bool,
+) -> CrawledDevice:
+    cfg = base_config.with_overrides(host=host)
+    client = factory(cfg)
+    discovery = discover_port_macs(
+        client,
+        source="auto",
+        include_empty_ports=True,
+        include_self=include_self,
+    )
+
+    chassis_mac: str | None = None
+    try:
+        bridge_vbs = client.get([OID_DOT1D_BASE_BRIDGE_ADDRESS], hex_strings=True)
+        if bridge_vbs:
+            chassis_mac = normalize_mac(bridge_vbs[0].value)
+    except SnmpError:
+        chassis_mac = None
+
+    own_macs_set: set[str] = set()
+    if chassis_mac:
+        own_macs_set.add(chassis_mac)
+    for port in discovery.ports:
+        if port.interface.phys_address:
+            own_macs_set.add(port.interface.phys_address)
+
+    raw_neighbors = _poll_neighbors(
+        client, sys_object_id=discovery.device.sys_object_id
+    )
+    resolved_neighbors = _resolve_neighbor_interfaces(
+        raw_neighbors, [p.interface for p in discovery.ports]
+    )
+    role = classify_device_role(discovery, is_seed=is_seed)
+    base_name = discovery.device.sys_name or host
+
+    return CrawledDevice(
+        device_id=base_name,
+        mgmt_ip=host,
+        all_ips=(host,),
+        chassis_mac=chassis_mac,
+        own_macs=frozenset(own_macs_set),
+        role=role,
+        discovery=discovery,
+        neighbors=resolved_neighbors,
+        depth=depth,
+    )
+
+
+def _fast_arp_probe(
+    ip: str, base_config: SnmpConfig, factory: ClientFactory
+) -> bool:
+    probe_cfg = base_config.with_overrides(host=ip, timeout=1.0, retries=0)
+    client = factory(probe_cfg)
+    try:
+        vbs = client.get([OID_SYS_OBJECT_ID])
+        return bool(vbs)
+    except SnmpError:
+        return False
+
+
+def _enrich_and_prune_devices(
+    devices: Sequence[CrawledDevice],
+) -> tuple[CrawledDevice, ...]:
+    global_ips_by_mac: dict[str, set[str]] = defaultdict(set)
+    for dev in devices:
+        for port in dev.discovery.ports:
+            for entry in port.entries:
+                for ip in entry.ips:
+                    global_ips_by_mac[entry.mac].add(ip)
+        for mac in dev.own_macs:
+            for ip in dev.all_ips:
+                global_ips_by_mac[mac].add(ip)
+
+    enriched: list[CrawledDevice] = []
+    for dev in devices:
+        new_ports: list[PortMacs] = []
+        for port in dev.discovery.ports:
+            if not port.entries:
+                continue
+            new_entries = tuple(
+                MacEntry(
+                    mac=entry.mac,
+                    vlan=entry.vlan,
+                    ips=tuple(
+                        sorted(set(entry.ips) | global_ips_by_mac.get(entry.mac, set()))
+                    ),
+                    source=entry.source,
+                )
+                for entry in port.entries
+            )
+            new_ports.append(PortMacs(interface=port.interface, entries=new_entries))
+        new_discovery = replace(dev.discovery, ports=tuple(new_ports))
+        enriched.append(replace(dev, discovery=new_discovery))
+    return tuple(enriched)
+
+
+def _disambiguate_device_ids(
+    devices: Sequence[CrawledDevice], seed_idx: int
+) -> tuple[tuple[CrawledDevice, ...], str]:
+    counts: dict[str, int] = defaultdict(int)
+    for dev in devices:
+        base = (dev.discovery.device.sys_name or "").strip() or dev.mgmt_ip
+        counts[base] += 1
+
+    used: set[str] = set()
+    updated: list[CrawledDevice] = []
+    for dev in devices:
+        base = (dev.discovery.device.sys_name or "").strip() or dev.mgmt_ip
+        candidate = f"{base}@{dev.mgmt_ip}" if counts[base] > 1 else base
+        if candidate in used:
+            candidate = f"{candidate}#{len(used)}"
+        used.add(candidate)
+        updated.append(replace(dev, device_id=candidate))
+    return tuple(updated), updated[seed_idx].device_id
+
+
+def _build_unique_mac_owner_map(
+    devices: Sequence[CrawledDevice],
+) -> dict[str, str]:
+    owners: dict[str, set[str]] = defaultdict(set)
+    for dev in devices:
+        for mac in dev.own_macs:
+            owners[mac].add(dev.device_id)
+    return {
+        mac: next(iter(devs))
+        for mac, devs in owners.items()
+        if len(devs) == 1
+    }
+
+
+def _collect_observations(
+    devices: Sequence[CrawledDevice],
+    mac_to_device: dict[str, str],
+) -> tuple[
+    dict[tuple[str, str], set[str]],
+    dict[tuple[str, str], str],
+    set[tuple[str, str, str]],
+    dict[tuple[str, str], str],
+]:
+    """Build per-port observed peer device sets and LLDP/CDP evidence."""
+    port_devices: dict[tuple[str, str], set[str]] = defaultdict(set)
+    port_source_rank: dict[tuple[str, str], str] = {}
+    lldp_cdp_evidence: set[tuple[str, str, str]] = set()
+    remote_port_hint: dict[tuple[str, str], str] = {}
+
+    ip_or_name_to_device: dict[str, str] = {}
+    for dev in devices:
+        ip_or_name_to_device[dev.device_id.lower()] = dev.device_id
+        if dev.discovery.device.sys_name:
+            ip_or_name_to_device.setdefault(
+                dev.discovery.device.sys_name.lower(), dev.device_id
+            )
+        for ip in dev.all_ips:
+            ip_or_name_to_device[ip] = dev.device_id
+
+    for dev in devices:
+        u = dev.device_id
+        l2_seen_peers: set[str] = set()
+        l2_ports_for_peer: dict[str, set[str]] = defaultdict(set)
+        arp_ports_for_peer: dict[str, set[str]] = defaultdict(set)
+
+        for port in dev.discovery.ports:
+            p_name = port.interface.name
+            for entry in port.entries:
+                peer = mac_to_device.get(entry.mac)
+                if peer is None or peer == u:
+                    continue
+                if entry.source in _L2_SOURCES:
+                    l2_seen_peers.add(peer)
+                    l2_ports_for_peer[peer].add(p_name)
+                else:
+                    arp_ports_for_peer[peer].add(p_name)
+
+        for peer, ports in l2_ports_for_peer.items():
+            for p_name in ports:
+                port_devices[(u, p_name)].add(peer)
+                port_source_rank[(u, p_name)] = "fdb"
+
+        for peer, ports in arp_ports_for_peer.items():
+            if peer in l2_seen_peers:
+                continue
+            for p_name in ports:
+                port_devices[(u, p_name)].add(peer)
+                port_source_rank.setdefault((u, p_name), "arp")
+
+        for nbr in dev.neighbors:
+            peer = None
+            if nbr.remote_mac:
+                peer = mac_to_device.get(nbr.remote_mac)
+            if peer is None and nbr.remote_ip:
+                peer = ip_or_name_to_device.get(nbr.remote_ip)
+            if peer is None and nbr.remote_name:
+                peer = ip_or_name_to_device.get(nbr.remote_name.lower())
+            if peer is None or peer == u or not nbr.local_port_name:
+                continue
+
+            if nbr.protocol in {"lldp", "cdp"}:
+                lldp_cdp_evidence.add((u, nbr.local_port_name, peer))
+                if nbr.remote_port:
+                    remote_port_hint.setdefault((u, peer), nbr.remote_port)
+
+            # Skip MNDP/LLDP bridge-interface aliases when L2 physical port already observed peer
+            if peer in l2_seen_peers and nbr.local_port_name not in l2_ports_for_peer[peer]:
+                continue
+            port_devices[(u, nbr.local_port_name)].add(peer)
+            port_source_rank.setdefault((u, nbr.local_port_name), nbr.protocol)
+
+    return port_devices, port_source_rank, lldp_cdp_evidence, remote_port_hint
+
+
+def _is_strictly_between(
+    w: str,
+    u: str,
+    v: str,
+    dev_port_map: dict[str, list[tuple[str, set[str]]]],
+) -> bool:
+    u_ports = {p for p, peers in dev_port_map.get(w, []) if u in peers}
+    v_ports = {p for p, peers in dev_port_map.get(w, []) if v in peers}
+    for p1 in u_ports:
+        for p2 in v_ports:
+            if p1 != p2:
+                return True
+    return False
+
+
+def _pick_uplink_port(
+    dev: CrawledDevice,
+    target_peer: str,
+    port_devices: dict[tuple[str, str], set[str]],
+    remote_port_hint: dict[tuple[str, str], str],
+) -> str:
+    hint = remote_port_hint.get((target_peer, dev.device_id))
+    if hint:
+        return hint
+    best_port: str | None = None
+    best_count = -1
+    for port in dev.discovery.ports:
+        peers = port_devices.get((dev.device_id, port.interface.name), set())
+        if target_peer in peers and len(port.entries) > best_count:
+            best_count = len(port.entries)
+            best_port = port.interface.name
+    if best_port:
+        return best_port
+    if dev.discovery.ports:
+        ranked = sorted(
+            dev.discovery.ports,
+            key=lambda p: (-len(p.entries), natural_sort_key(p.interface.name)),
+        )
+        if ranked[0].entries:
+            return ranked[0].interface.name
+    return "-"
+
+
+def infer_topology_links(
+    devices: Sequence[CrawledDevice],
+    unreachable: Sequence[UnreachableNeighbor],
+) -> tuple[
+    tuple[TopologyLink, ...],
+    tuple[UnmanagedSegment, ...],
+    tuple[UnreachableNeighbor, ...],
+]:
+    """Infer direct physical links, unmanaged segments, and refined unreachable leaves."""
+    if not devices:
+        return (), (), tuple(unreachable)
+
+    dev_by_id = {d.device_id: d for d in devices}
+    mac_to_device = _build_unique_mac_owner_map(devices)
+    port_devices, _, lldp_cdp_evidence, remote_port_hint = _collect_observations(
+        devices, mac_to_device
+    )
+
+    dev_port_map: dict[str, list[tuple[str, set[str]]]] = defaultdict(list)
+    for (dev_id, port_name), peers in port_devices.items():
+        dev_port_map[dev_id].append((port_name, peers))
+
+    all_ids = [d.device_id for d in devices]
+
+    def _has_inline_bridge(u: str, v: str) -> bool:
+        for w in all_ids:
+            if w == u or w == v:
+                continue
+            if _is_strictly_between(w, u, v, dev_port_map):
+                return True
+        return False
+
+    # 1. Mutual direct endpoint pairs ((u, p), (v, q))
+    mutual_pairs: list[tuple[tuple[str, str], tuple[str, str]]] = []
+    endpoints = sorted(port_devices.keys(), key=lambda ep: (ep[0], natural_sort_key(ep[1])))
+    for i, (u, p) in enumerate(endpoints):
+        for v, q in endpoints[i + 1 :]:
+            if u == v:
+                continue
+            if v not in port_devices[(u, p)] or u not in port_devices[(v, q)]:
+                continue
+            if _has_inline_bridge(u, v):
+                continue
+            mutual_pairs.append(((u, p), (v, q)))
+
+    # Connected components over mutual direct endpoints detect unmanaged shared segments
+    adj: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    for ep_a, ep_b in mutual_pairs:
+        adj[ep_a].add(ep_b)
+        adj[ep_b].add(ep_a)
+
+    seen_eps: set[tuple[str, str]] = set()
+    links: list[TopologyLink] = []
+    segments: list[UnmanagedSegment] = []
+    linked_devices: set[str] = set()
+
+    for ep in sorted(adj.keys(), key=lambda item: (item[0], natural_sort_key(item[1]))):
+        if ep in seen_eps:
+            continue
+        comp: list[tuple[str, str]] = []
+        stack = [ep]
+        seen_eps.add(ep)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for nxt in adj[cur]:
+                if nxt not in seen_eps:
+                    seen_eps.add(nxt)
+                    stack.append(nxt)
+        comp.sort(key=lambda item: (item[0], natural_sort_key(item[1])))
+
+        if len(comp) == 2:
+            (u, p), (v, q) = comp
+            if (u, p, v) in lldp_cdp_evidence and (v, q, u) in lldp_cdp_evidence:
+                # Choose protocol name when corroborated by LLDP/CDP on both sides
+                method = "lldp"
+                for nbr in dev_by_id[u].neighbors:
+                    if nbr.local_port_name == p and nbr.protocol == "cdp":
+                        method = "cdp"
+                        break
+            else:
+                method = "fdb"
+            links.append(
+                TopologyLink(
+                    src_device_id=u,
+                    src_port=p,
+                    dst_device_id=v,
+                    dst_port=q,
+                    method=method,
+                )
+            )
+            linked_devices.add(u)
+            linked_devices.add(v)
+        elif len(comp) >= 3:
+            seg_id = f"unmanaged-{len(segments) + 1}"
+            segments.append(UnmanagedSegment(segment_id=seg_id, members=tuple(comp)))
+            for u, p in comp:
+                links.append(
+                    TopologyLink(
+                        src_device_id=u,
+                        src_port=p,
+                        dst_device_id=seg_id,
+                        dst_port="-",
+                        method="unmanaged",
+                    )
+                )
+                linked_devices.add(u)
+
+    # 2. One-sided attachment for crawled devices with no mutual link
+    for dev in devices:
+        v = dev.device_id
+        if v in linked_devices:
+            continue
+        candidates: list[tuple[int, str, str]] = []
+        for (u, p), peers in port_devices.items():
+            if u == v or v not in peers:
+                continue
+            if _has_inline_bridge(u, v):
+                continue
+            candidates.append((len(peers), u, p))
+        if not candidates:
+            continue
+        candidates.sort(key=lambda item: (item[0], item[1], natural_sort_key(item[2])))
+        _, u, p = candidates[0]
+        dst_port = _pick_uplink_port(dev, u, port_devices, remote_port_hint)
+        method = (
+            "lldp"
+            if (u, p, v) in lldp_cdp_evidence
+            else "fdb"
+        )
+        links.append(
+            TopologyLink(
+                src_device_id=u,
+                src_port=p,
+                dst_device_id=v,
+                dst_port=dst_port,
+                method=method,
+            )
+        )
+        linked_devices.add(u)
+        linked_devices.add(v)
+
+    # 3. Refine unreachable neighbor attachment to most-specific observing switch port
+    mac_observers: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+    for dev in devices:
+        for port in dev.discovery.ports:
+            port_mac_total = max(1, len(port.entries))
+            for entry in port.entries:
+                mac_observers[entry.mac].append(
+                    (port_mac_total, dev.device_id, port.interface.name)
+                )
+
+    refined_unreachable: list[UnreachableNeighbor] = []
+    for unreach in unreachable:
+        if unreach.mac and unreach.mac in mac_observers:
+            ranked_obs = sorted(
+                mac_observers[unreach.mac],
+                key=lambda item: (item[0], item[1], natural_sort_key(item[2])),
+            )
+            _, best_dev, best_port = ranked_obs[0]
+            refined_unreachable.append(
+                replace(
+                    unreach,
+                    seen_on_device_id=best_dev,
+                    seen_on_port=best_port,
+                )
+            )
+        elif unreach.seen_on_device_id in dev_by_id:
+            refined_unreachable.append(unreach)
+
+    links.sort(
+        key=lambda lnk: (
+            lnk.src_device_id,
+            natural_sort_key(lnk.src_port),
+            lnk.dst_device_id,
+        )
+    )
+    return tuple(links), tuple(segments), tuple(refined_unreachable)
+
+
+def _debug_log(enabled: bool, stderr: TextIO, message: str) -> None:
+    if enabled:
+        print(f"[debug] {message}", file=stderr)
+
+
+def crawl_topology(
+    base_config: SnmpConfig,
+    *,
+    client_factory: ClientFactory | None = None,
+    extra_seeds: Sequence[str] = (),
+    max_depth: int = 4,
+    max_devices: int = 100,
+    workers: int = 8,
+    probe_arp: bool = False,
+    switches_only: bool = False,
+    include_self: bool = False,
+    debug: bool = False,
+    stderr: TextIO | None = None,
+) -> TopologyMap:
+    """Crawl reachable SNMP switches/routers and infer the network topology."""
+    err_stream = stderr if stderr is not None else sys.stderr
+    factory: ClientFactory = client_factory or (
+        lambda cfg: NetSnmpClient(cfg, debug=debug, stderr=err_stream)
+    )
+
+    seeds: list[str] = [base_config.host]
+    for extra in extra_seeds:
+        cleaned = extra.strip()
+        if cleaned and cleaned not in seeds:
+            seeds.append(cleaned)
+
+    crawled: list[CrawledDevice] = []
+    visited_hosts: set[str] = set()
+    known_macs: set[str] = set()
+    mac_to_idx: dict[str, int] = {}
+    ip_to_idx: dict[str, int] = {}
+    unreachable_by_key: dict[tuple[str | None, str | None], UnreachableNeighbor] = {}
+    l2_only_neighbors: dict[str, UnreachableNeighbor] = {}
+
+    # Track queued candidate provenance: host -> (seen_on_device_id, seen_on_port, neighbor_entry)
+    frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = [
+        (seed, None, None, None) for seed in seeds
+    ]
+    for seed in seeds:
+        visited_hosts.add(seed)
+
+    def _merge_or_append(dev: CrawledDevice, is_seed_item: bool) -> CrawledDevice | None:
+        existing_idx: int | None = None
+        for ip in dev.all_ips:
+            if ip in ip_to_idx:
+                existing_idx = ip_to_idx[ip]
+                break
+        if existing_idx is None:
+            for mac in dev.own_macs:
+                if mac in mac_to_idx:
+                    existing_idx = mac_to_idx[mac]
+                    break
+
+        if existing_idx is not None:
+            prev = crawled[existing_idx]
+            merged_ips = tuple(dict.fromkeys([*prev.all_ips, *dev.all_ips]))
+            merged_macs = prev.own_macs | dev.own_macs
+            crawled[existing_idx] = replace(
+                prev,
+                all_ips=merged_ips,
+                own_macs=merged_macs,
+            )
+            for ip in merged_ips:
+                ip_to_idx[ip] = existing_idx
+            for mac in merged_macs:
+                mac_to_idx[mac] = existing_idx
+                known_macs.add(mac)
+            return None
+
+        idx = len(crawled)
+        crawled.append(dev)
+        for ip in dev.all_ips:
+            ip_to_idx[ip] = idx
+        for mac in dev.own_macs:
+            mac_to_idx[mac] = idx
+            known_macs.add(mac)
+        return dev
+
+    def _enqueue_neighbors(
+        dev: CrawledDevice,
+        next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]],
+    ) -> None:
+        for nbr in dev.neighbors:
+            if nbr.remote_mac and nbr.remote_mac in known_macs:
+                continue
+            port_label = nbr.local_port_name or "-"
+            if nbr.remote_ip and _is_pollable_ip(nbr.remote_ip):
+                if nbr.remote_ip in visited_hosts:
+                    continue
+                visited_hosts.add(nbr.remote_ip)
+                next_frontier.append((nbr.remote_ip, dev.device_id, port_label, nbr))
+            elif nbr.remote_mac:
+                l2_only_neighbors.setdefault(
+                    nbr.remote_mac,
+                    UnreachableNeighbor(
+                        host=None,
+                        name=nbr.remote_name,
+                        mac=nbr.remote_mac,
+                        platform=nbr.remote_platform,
+                        protocol=nbr.protocol,
+                        seen_on_device_id=dev.device_id,
+                        seen_on_port=port_label,
+                        error="no management IP advertised",
+                    ),
+                )
+
+    depth = 0
+    while frontier and depth <= max_depth and len(crawled) < max_devices:
+        remaining_slots = max_devices - len(crawled)
+        batch = frontier[:remaining_slots]
+        next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = []
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            future_map = {
+                pool.submit(
+                    _poll_single_device,
+                    host,
+                    base_config,
+                    factory,
+                    depth=depth,
+                    is_seed=(depth == 0 and host == base_config.host),
+                    include_self=include_self,
+                ): (host, seen_dev, seen_port, nbr)
+                for host, seen_dev, seen_port, nbr in batch
+            }
+            for fut in as_completed(future_map):
+                host, seen_dev, seen_port, nbr = future_map[fut]
+                try:
+                    polled = fut.result()
+                except SnmpError as exc:
+                    if depth == 0 and host == base_config.host:
+                        raise
+                    _debug_log(
+                        debug,
+                        err_stream,
+                        f"Neighbor {host} unreachable via SNMP: {exc}",
+                    )
+                    key = (host, nbr.remote_mac if nbr else None)
+                    unreachable_by_key.setdefault(
+                        key,
+                        UnreachableNeighbor(
+                            host=host,
+                            name=nbr.remote_name if nbr else None,
+                            mac=nbr.remote_mac if nbr else None,
+                            platform=nbr.remote_platform if nbr else None,
+                            protocol=nbr.protocol if nbr else "snmp",
+                            seen_on_device_id=seen_dev or base_config.host,
+                            seen_on_port=seen_port or "-",
+                            error=str(exc),
+                        ),
+                    )
+                    continue
+
+                added = _merge_or_append(polled, depth == 0)
+                if added is not None:
+                    _debug_log(
+                        debug,
+                        err_stream,
+                        f"Crawled {added.device_id} ({added.mgmt_ip}, role={added.role}, depth={depth}, own_macs={len(added.own_macs)})",
+                    )
+                    _enqueue_neighbors(added, next_frontier)
+
+        frontier = next_frontier
+        depth += 1
+
+    # Optional ARP sweep for non-LLDP / non-MikroTik SNMP switches
+    if probe_arp and len(crawled) < max_devices:
+        arp_candidates: list[tuple[str, str, str, str]] = []
+        seen_arp_ips: set[str] = set()
+        for dev in crawled:
+            for port in dev.discovery.ports:
+                for entry in port.entries:
+                    if entry.mac in known_macs:
+                        continue
+                    for ip in entry.ips:
+                        if (
+                            ip in visited_hosts
+                            or ip in seen_arp_ips
+                            or not _is_pollable_ip(ip)
+                        ):
+                            continue
+                        seen_arp_ips.add(ip)
+                        arp_candidates.append(
+                            (ip, entry.mac, dev.device_id, port.interface.name)
+                        )
+
+        responders: list[str] = []
+        if arp_candidates:
+            _debug_log(
+                debug,
+                err_stream,
+                f"Fast-probing {len(arp_candidates)} unvisited ARP IP(s)",
+            )
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                probe_futures = {
+                    pool.submit(_fast_arp_probe, item[0], base_config, factory): item
+                    for item in arp_candidates
+                }
+                for fut in as_completed(probe_futures):
+                    ip, _, _, _ = probe_futures[fut]
+                    visited_hosts.add(ip)
+                    if fut.result():
+                        responders.append(ip)
+
+        if responders and len(crawled) < max_devices:
+            slots = max_devices - len(crawled)
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                poll_futures = {
+                    pool.submit(
+                        _poll_single_device,
+                        ip,
+                        base_config,
+                        factory,
+                        depth=depth,
+                        is_seed=False,
+                        include_self=include_self,
+                    ): ip
+                    for ip in responders[:slots]
+                }
+                for fut in as_completed(poll_futures):
+                    try:
+                        polled = fut.result()
+                    except SnmpError:
+                        continue
+                    _merge_or_append(polled, False)
+
+    # Filter out L2-only neighbors whose MAC turned out to belong to a crawled device
+    # or already has a richer IP-bearing unreachable record
+    unreachable_macs = {
+        u.mac for u in unreachable_by_key.values() if u.mac is not None
+    }
+    all_unreachable = list(unreachable_by_key.values())
+    for mac, unreach in l2_only_neighbors.items():
+        if mac not in known_macs and mac not in unreachable_macs:
+            all_unreachable.append(unreach)
+
+    enriched = _enrich_and_prune_devices(crawled)
+    seed_idx = next(
+        (i for i, dev in enumerate(enriched) if base_config.host in dev.all_ips),
+        0,
+    )
+    disambiguated, seed_device_id = _disambiguate_device_ids(enriched, seed_idx=seed_idx)
+
+    if switches_only:
+        disambiguated = tuple(
+            dev
+            for dev in disambiguated
+            if dev.device_id == seed_device_id or dev.role != "ap"
+        )
+
+    sorted_devices = tuple(
+        sorted(
+            disambiguated,
+            key=lambda d: (0 if d.device_id == seed_device_id else 1, d.depth, d.device_id),
+        )
+    )
+    links, segments, refined_unreachable = infer_topology_links(
+        sorted_devices, all_unreachable
+    )
+
+    return TopologyMap(
+        seed_host=base_config.host,
+        seed_device_id=seed_device_id,
+        devices=sorted_devices,
+        links=links,
+        unmanaged_segments=segments,
+        unreachable=refined_unreachable,
+    )

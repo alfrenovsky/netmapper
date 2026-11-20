@@ -154,6 +154,7 @@ By default, `nettopo macs` dumps the output directly inside `/app/data` (host `.
 # Exclude APs or fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik switches
 ./nettopo.sh map --switches-only
 ./nettopo.sh map --probe-arp --workers 4
+./nettopo.sh map --probe-arp-vendor mikrotik,ubiquiti,tp-link
 
 # Crawl depth is unlimited by default; cap it explicitly if needed
 ./nettopo.sh map --max-depth 3

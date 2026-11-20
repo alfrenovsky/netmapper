@@ -1048,3 +1048,85 @@ def test_classify_device_role_treats_unifi_u6_u7_as_ap_even_with_arp_only() -> N
         sources_used=("arp",),
     )
     assert classify_device_role(u6_discovery) == "ap"
+
+
+def test_crawl_fallback_community_recovers_neighbor_and_endpoint() -> None:
+    sw_mac = "00:11:22:33:44:55"
+    rtr_mac = "aa:bb:cc:dd:ee:01"
+    devices_by_host = {
+        "10.0.0.1": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CoreRouter"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "ether1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_DOT1D_BASE_PORT_IFINDEX: [
+                    SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.1", "INTEGER", "1")
+                ],
+                OID_DOT1Q_TP_FDB_PORT: [
+                    SnmpVarBind(f"{OID_DOT1Q_TP_FDB_PORT}.1.{_mac_to_oid_suffix(sw_mac)}", "INTEGER", "1"),
+                ],
+                OID_DOT1Q_TP_FDB_STATUS: [
+                    SnmpVarBind(f"{OID_DOT1Q_TP_FDB_STATUS}.1.{_mac_to_oid_suffix(sw_mac)}", "INTEGER", "3"),
+                ],
+                OID_MTXR_NEIGHBOR_IP: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.0.2")
+                ],
+                OID_MTXR_NEIGHBOR_MAC: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex(sw_mac))
+                ],
+                OID_MTXR_NEIGHBOR_IDENTITY: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "Omada-SW")
+                ],
+                OID_MTXR_NEIGHBOR_IFINDEX: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "1")
+                ],
+            },
+        },
+        "10.0.0.2": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "Omada-SW"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "Omada 6-Port 10GE L2+ Managed Switch"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.11863.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(sw_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "Gi1/0/1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+            },
+        },
+    }
+
+    class CommunityCheckedFakeClient(MultiFakeSnmpClient):
+        def _require_auth(self) -> None:
+            if self.config.host == "10.0.0.2" and self.config.community != "alt-comm":
+                raise SnmpTimeoutError("Timed out")
+
+        def get(self, oids, *, hex_strings: bool = False):
+            self._require_auth()
+            return super().get(oids, hex_strings=hex_strings)
+
+        def walk(self, oid, *, hex_strings: bool = False):
+            self._require_auth()
+            return super().walk(oid, hex_strings=hex_strings)
+
+    cfg = SnmpConfig(
+        host="10.0.0.1",
+        version="2c",
+        community="public",
+        fallback_communities=("alt-comm",),
+    )
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: CommunityCheckedFakeClient(c, devices_by_host),
+    )
+    assert [d.device_id for d in topo.devices] == ["CoreRouter", "Omada-SW"]
+    assert topo.unreachable == ()

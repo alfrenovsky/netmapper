@@ -656,3 +656,32 @@ def test_cli_map_formats_per_device_and_validation(
         )
     assert rc_html_ns == 0
     assert capsys.readouterr().out.startswith("<!DOCTYPE html>\n")
+
+
+def test_cli_macs_fallback_community_retries_on_timeout(capsys) -> None:
+    from nettopo.snmp import SnmpTimeoutError
+
+    seen_communities: list[str | None] = []
+
+    def _fake_discover(client, **kwargs):
+        seen_communities.append(client.config.community)
+        if client.config.community == "public":
+            raise SnmpTimeoutError("Timed out")
+        return _sample_result()
+
+    with patch("nettopo.cli.discover_port_macs", side_effect=_fake_discover):
+        rc = main(
+            [
+                "macs",
+                "--host",
+                "10.0.0.2",
+                "--community",
+                "public",
+                "--fallback-community",
+                "alt-comm",
+                "--no-save",
+            ]
+        )
+    assert rc == 0
+    assert seen_communities == ["public", "alt-comm"]
+    assert "core-rtr" in capsys.readouterr().out

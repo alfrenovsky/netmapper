@@ -51,7 +51,7 @@ from nettopo.mibs import (
     parse_lldp_neighbors,
     parse_mikrotik_neighbors,
 )
-from nettopo.snmp import NetSnmpClient, SnmpError, SnmpTimeoutError
+from nettopo.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
 from nettopo.vendors import resolve_device_vendor_model
 
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
@@ -385,20 +385,44 @@ def _poll_single_device(
     )
 
 
+def _candidate_configs(
+    base_config: SnmpConfig,
+    *,
+    host: str | None = None,
+    timeout: float | None = None,
+    retries: int | None = None,
+) -> list[SnmpConfig]:
+    """Return primary SnmpConfig followed by SNMPv2c fallback community configs."""
+    primary = base_config.with_overrides(host=host, timeout=timeout, retries=retries)
+    if primary.version != "2c" or not primary.fallback_communities:
+        return [primary]
+    return [primary] + [
+        primary.with_overrides(community=comm)
+        for comm in primary.fallback_communities
+    ]
+
+
 def _quick_snmp_probe(
     ip: str,
     base_config: SnmpConfig,
     factory: ClientFactory,
     *,
     timeout: float = 1.5,
-) -> bool:
-    probe_cfg = base_config.with_overrides(host=ip, timeout=timeout, retries=0)
-    client = factory(probe_cfg)
-    try:
-        vbs = client.get([OID_SYS_OBJECT_ID])
-        return bool(vbs)
-    except SnmpError:
-        return False
+) -> SnmpConfig | None:
+    """Probe ip with primary and fallback communities, returning the working config."""
+    for candidate in _candidate_configs(
+        base_config, host=ip, timeout=timeout, retries=0
+    ):
+        client = factory(candidate)
+        try:
+            vbs = client.get([OID_SYS_OBJECT_ID])
+            if vbs:
+                return base_config.with_overrides(host=ip, community=candidate.community)
+        except (SnmpTimeoutError, SnmpAuthError):
+            continue
+        except SnmpError:
+            return None
+    return None
 
 
 def _enrich_and_prune_devices(
@@ -829,17 +853,23 @@ def _probe_endpoint_snmp_identity(
     for ip in sorted(ips, key=lambda addr: (1 if ":" in addr else 0, addr)):
         if not _is_pollable_ip(ip):
             continue
-        client = factory(base_config.with_overrides(host=ip, timeout=1.0, retries=0))
-        try:
-            vbs = client.get([OID_SYS_NAME, OID_SYS_DESCR, OID_SYS_OBJECT_ID])
-        except SnmpError:
-            continue
-        by_oid = {vb.oid: vb.value.strip() for vb in vbs}
-        sys_name = by_oid.get(OID_SYS_NAME) or None
-        sys_descr = by_oid.get(OID_SYS_DESCR) or None
-        sys_oid = by_oid.get(OID_SYS_OBJECT_ID) or None
-        if sys_name or sys_descr or sys_oid:
-            return sys_name, sys_descr, sys_oid
+        for candidate in _candidate_configs(
+            base_config, host=ip, timeout=1.0, retries=0
+        ):
+            client = factory(candidate)
+            try:
+                vbs = client.get([OID_SYS_NAME, OID_SYS_DESCR, OID_SYS_OBJECT_ID])
+            except (SnmpTimeoutError, SnmpAuthError):
+                continue
+            except SnmpError:
+                break
+            by_oid = {vb.oid: vb.value.strip() for vb in vbs}
+            sys_name = by_oid.get(OID_SYS_NAME) or None
+            sys_descr = by_oid.get(OID_SYS_DESCR) or None
+            sys_oid = by_oid.get(OID_SYS_OBJECT_ID) or None
+            if sys_name or sys_descr or sys_oid:
+                return sys_name, sys_descr, sys_oid
+            break
     return None, None, None
 
 
@@ -1199,7 +1229,7 @@ def crawl_topology(
         batch = frontier[:remaining_slots]
         next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = []
         timed_out_batch: list[
-            tuple[str, str | None, str | None, NeighborEntry | None, SnmpTimeoutError]
+            tuple[str, str | None, str | None, NeighborEntry | None, SnmpError]
         ] = []
 
         for host, _, _, nbr in batch:
@@ -1233,8 +1263,30 @@ def crawl_topology(
                     polled = fut.result()
                 except SnmpError as exc:
                     if depth == 0 and host == base_config.host:
+                        if (
+                            isinstance(exc, (SnmpTimeoutError, SnmpAuthError))
+                            and base_config.version == "2c"
+                            and base_config.fallback_communities
+                        ):
+                            working_cfg = _quick_snmp_probe(
+                                host,
+                                base_config,
+                                factory,
+                                timeout=min(base_config.timeout, 1.5),
+                            )
+                            if working_cfg is not None:
+                                polled = _poll_single_device(
+                                    host,
+                                    working_cfg,
+                                    factory,
+                                    depth=depth,
+                                    is_seed=True,
+                                    include_self=include_self,
+                                )
+                                _accept_polled_device(polled, depth, True, next_frontier)
+                                continue
                         raise
-                    if isinstance(exc, SnmpTimeoutError):
+                    if isinstance(exc, (SnmpTimeoutError, SnmpAuthError)):
                         timed_out_batch.append((host, seen_dev, seen_port, nbr, exc))
                     else:
                         _debug_log(
@@ -1249,7 +1301,7 @@ def crawl_topology(
 
         if timed_out_batch:
             retry_candidates: list[
-                tuple[str, str | None, str | None, NeighborEntry | None]
+                tuple[str, str | None, str | None, NeighborEntry | None, SnmpConfig]
             ] = []
             with ThreadPoolExecutor(
                 max_workers=min(4, max(1, workers))
@@ -1266,8 +1318,11 @@ def crawl_topology(
                 }
                 for fut in as_completed(probe_futures):
                     host, seen_dev, seen_port, nbr, orig_exc = probe_futures[fut]
-                    if fut.result():
-                        retry_candidates.append((host, seen_dev, seen_port, nbr))
+                    working_cfg = fut.result()
+                    if working_cfg is not None:
+                        retry_candidates.append(
+                            (host, seen_dev, seen_port, nbr, working_cfg)
+                        )
                     else:
                         _debug_log(
                             debug,
@@ -1280,17 +1335,12 @@ def crawl_topology(
                 _debug_log(
                     debug,
                     err_stream,
-                    f"Retrying {len(retry_candidates)} responsive neighbor(s) after timeout with gentler SNMP settings",
+                    f"Retrying {len(retry_candidates)} responsive neighbor(s) after timeout/auth probe",
                 )
                 _progress_log(
                     show_progress and not debug,
                     err_stream,
                     f"Retrying {len(retry_candidates)} responsive neighbor(s)...",
-                )
-                retry_config = base_config.with_overrides(
-                    timeout=max(base_config.timeout, 5.0),
-                    retries=max(base_config.retries, 2),
-                    max_repetitions=min(base_config.max_repetitions, 10),
                 )
                 with ThreadPoolExecutor(
                     max_workers=min(2, max(1, workers))
@@ -1299,13 +1349,17 @@ def crawl_topology(
                         retry_pool.submit(
                             _poll_single_device,
                             host,
-                            retry_config,
+                            working_cfg.with_overrides(
+                                timeout=max(base_config.timeout, 5.0),
+                                retries=max(base_config.retries, 2),
+                                max_repetitions=min(base_config.max_repetitions, 10),
+                            ),
                             factory,
                             depth=depth,
                             is_seed=False,
                             include_self=include_self,
                         ): (host, seen_dev, seen_port, nbr)
-                        for host, seen_dev, seen_port, nbr in retry_candidates
+                        for host, seen_dev, seen_port, nbr, working_cfg in retry_candidates
                     }
                     for fut in as_completed(retry_futures):
                         host, seen_dev, seen_port, nbr = retry_futures[fut]
@@ -1353,7 +1407,7 @@ def crawl_topology(
                             (ip, entry.mac, dev.device_id, port.interface.name)
                         )
 
-        responders: list[str] = []
+        responders: list[tuple[str, SnmpConfig]] = []
         if arp_candidates:
             _debug_log(
                 debug,
@@ -1374,8 +1428,9 @@ def crawl_topology(
                 for fut in as_completed(probe_futures):
                     ip, _, _, _ = probe_futures[fut]
                     visited_hosts.add(ip)
-                    if fut.result():
-                        responders.append(ip)
+                    working_cfg = fut.result()
+                    if working_cfg is not None:
+                        responders.append((ip, working_cfg))
 
         if responders and len(crawled) < max_devices:
             slots = max_devices - len(crawled)
@@ -1384,13 +1439,13 @@ def crawl_topology(
                     pool.submit(
                         _poll_single_device,
                         ip,
-                        base_config,
+                        working_cfg,
                         factory,
                         depth=depth,
                         is_seed=False,
                         include_self=include_self,
                     ): ip
-                    for ip in responders[:slots]
+                    for ip, working_cfg in responders[:slots]
                 }
                 for fut in as_completed(poll_futures):
                     try:

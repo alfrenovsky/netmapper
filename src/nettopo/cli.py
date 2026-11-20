@@ -26,7 +26,7 @@ from nettopo.map_formatters import (
     format_topology_mermaid,
     format_topology_table,
 )
-from nettopo.snmp import NetSnmpClient, SnmpError
+from nettopo.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
 from nettopo.topology import crawl_topology, parse_mac_spec
 
 DEFAULT_DATA_DIR = "/app/data"
@@ -108,6 +108,14 @@ def _add_snmp_args(cmd_parser: argparse.ArgumentParser) -> None:
         help="SNMP version: 2c or 3 (NETTOPO_SNMP_VERSION)",
     )
     snmp_group.add_argument("--community", help="SNMPv2c community (NETTOPO_SNMP_COMMUNITY)")
+    snmp_group.add_argument(
+        "--fallback-community",
+        action="append",
+        dest="fallback_communities",
+        default=None,
+        metavar="COMMUNITY",
+        help="Fallback SNMPv2c community when the primary community fails (repeatable, NETTOPO_SNMP_FALLBACK_COMMUNITIES)",
+    )
     snmp_group.add_argument("--v3-user", help="SNMPv3 security name (NETTOPO_SNMP_V3_USER)")
     snmp_group.add_argument(
         "--v3-level",
@@ -314,6 +322,7 @@ def _load_config_from_args(args: argparse.Namespace) -> SnmpConfig:
         "port": args.port,
         "version": args.snmp_version,
         "community": args.community,
+        "fallback_communities": args.fallback_communities,
         "v3_user": args.v3_user,
         "v3_level": args.v3_level,
         "v3_auth_protocol": args.v3_auth_proto,
@@ -345,6 +354,45 @@ def _write_output_file(path: Path, content: str) -> None:
     _write_output_bytes(path, content.encode("utf-8"))
 
 
+def _discover_with_fallback(
+    config: SnmpConfig,
+    *,
+    source: str,
+    include_empty_ports: bool,
+    include_self: bool,
+    port_filter: str | None,
+    debug: bool,
+):
+    candidates = [config]
+    if config.version == "2c" and config.fallback_communities:
+        candidates.extend(
+            config.with_overrides(community=comm) for comm in config.fallback_communities
+        )
+
+    last_exc: SnmpError | None = None
+    for idx, candidate in enumerate(candidates):
+        if idx > 0 and debug:
+            print(
+                f"[debug] primary SNMPv2c community failed; trying fallback community #{idx}",
+                file=sys.stderr,
+            )
+        client = NetSnmpClient(candidate, debug=debug)
+        try:
+            return discover_port_macs(
+                client,
+                source=source,
+                include_empty_ports=include_empty_ports,
+                include_self=include_self,
+                port_filter=port_filter,
+                debug=debug,
+            )
+        except (SnmpTimeoutError, SnmpAuthError) as exc:
+            last_exc = exc
+            continue
+    assert last_exc is not None
+    raise last_exc
+
+
 def _run_macs(args: argparse.Namespace) -> int:
     try:
         config = _load_config_from_args(args)
@@ -357,10 +405,9 @@ def _run_macs(args: argparse.Namespace) -> int:
     else:
         print(f"Scanning {config.host}...", file=sys.stderr, flush=True)
 
-    client = NetSnmpClient(config, debug=args.debug)
     try:
-        result = discover_port_macs(
-            client,
+        result = _discover_with_fallback(
+            config,
             source=args.source,
             include_empty_ports=args.include_empty_ports,
             include_self=args.include_self,

@@ -344,6 +344,8 @@ def _run_macs(args: argparse.Namespace) -> int:
 
     if args.debug:
         print(f"[debug] config: {config!r}", file=sys.stderr)
+    else:
+        print(f"Scanning {config.host}...", file=sys.stderr, flush=True)
 
     client = NetSnmpClient(config, debug=args.debug)
     try:
@@ -429,6 +431,8 @@ def _run_map(args: argparse.Namespace) -> int:
 
     if args.debug:
         print(f"[debug] config: {config!r}", file=sys.stderr)
+    else:
+        print(f"Scanning {config.host}...", file=sys.stderr, flush=True)
 
     try:
         topo = crawl_topology(
@@ -441,6 +445,7 @@ def _run_map(args: argparse.Namespace) -> int:
             probe_arp=args.probe_arp,
             switches_only=args.switches_only,
             include_self=args.include_self,
+            show_progress=not args.debug,
             debug=args.debug,
         )
     except SnmpError as exc:

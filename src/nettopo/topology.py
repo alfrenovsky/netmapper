@@ -767,6 +767,11 @@ def _debug_log(enabled: bool, stderr: TextIO, message: str) -> None:
         print(f"[debug] {message}", file=stderr)
 
 
+def _progress_log(enabled: bool, stderr: TextIO, message: str) -> None:
+    if enabled:
+        print(message, file=stderr, flush=True)
+
+
 def parse_mac_spec(raw: str) -> tuple[str, str | None]:
     """Parse ``MAC`` or ``MAC=LABEL`` into a normalized MAC and optional label."""
     if "=" in raw:
@@ -995,6 +1000,7 @@ def crawl_topology(
     probe_arp: bool = False,
     switches_only: bool = False,
     include_self: bool = False,
+    show_progress: bool = False,
     debug: bool = False,
     stderr: TextIO | None = None,
 ) -> TopologyMap:
@@ -1141,6 +1147,11 @@ def crawl_topology(
                 err_stream,
                 f"{note} {added.device_id} ({added.mgmt_ip}, role={added.role}, depth={cur_depth}, own_macs={len(added.own_macs)})",
             )
+            _progress_log(
+                show_progress and not debug,
+                err_stream,
+                f"Scanned {added.device_id} ({added.mgmt_ip})",
+            )
             _enqueue_neighbors(added, next_frontier)
 
     depth = 0
@@ -1151,6 +1162,18 @@ def crawl_topology(
         timed_out_batch: list[
             tuple[str, str | None, str | None, NeighborEntry | None, SnmpTimeoutError]
         ] = []
+
+        for host, _, _, nbr in batch:
+            target_label = (
+                f"{nbr.remote_name} ({host})"
+                if nbr and nbr.remote_name
+                else host
+            )
+            _progress_log(
+                show_progress and not debug,
+                err_stream,
+                f"Scanning {target_label}...",
+            )
 
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             future_map = {
@@ -1219,6 +1242,11 @@ def crawl_topology(
                     debug,
                     err_stream,
                     f"Retrying {len(retry_candidates)} responsive neighbor(s) after timeout with gentler SNMP settings",
+                )
+                _progress_log(
+                    show_progress and not debug,
+                    err_stream,
+                    f"Retrying {len(retry_candidates)} responsive neighbor(s)...",
                 )
                 retry_config = base_config.with_overrides(
                     timeout=max(base_config.timeout, 5.0),

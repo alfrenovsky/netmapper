@@ -274,11 +274,20 @@ def test_multihop_swos_chain_and_arp_enrichment_no_shortcuts() -> None:
         "10.0.0.4": sw3,
     }
     cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    import io
+
+    progress_err = io.StringIO()
     topo = crawl_topology(
         cfg,
         client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
         workers=2,
+        show_progress=True,
+        stderr=progress_err,
     )
+    progress_text = progress_err.getvalue()
+    assert "Scanning 10.0.0.1..." in progress_text
+    assert "Scanning SW-EDGE-1 (10.0.0.2)..." in progress_text
+    assert "Scanned MainRouter (10.0.0.1)" in progress_text
 
     assert [d.device_id for d in topo.devices] == [
         "MainRouter",

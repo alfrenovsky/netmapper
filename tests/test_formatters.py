@@ -536,9 +536,9 @@ def test_cli_map_formats_per_device_and_validation(
     assert rc_gv_single == 1
     assert "Graphviz error: dot crashed" in capsys.readouterr().err
 
-    # --no-save writes only stdout
+    # --no-save writes only stdout; non-debug progress prints to stderr
     no_save_dir = tmp_path / "map_nosave"
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("nettopo.cli.crawl_topology", return_value=sample_topo) as mock_ns_crawl:
         rc_ns = main(
             [
                 "map",
@@ -556,6 +556,7 @@ def test_cli_map_formats_per_device_and_validation(
     assert rc_ns == 0
     captured_ns = capsys.readouterr()
     assert captured_ns.out.startswith("flowchart LR\n")
+    assert mock_ns_crawl.call_args.kwargs["show_progress"] is True
     assert not no_save_dir.exists()
 
     # Repeatable --mac forwards normalized (mac, label) pairs and rejects invalid MACs upfront

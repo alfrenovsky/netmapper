@@ -536,7 +536,7 @@ def format_topology_mermaid(topo: TopologyMap) -> str:
         if dev.role == "router":
             lines.append(f'    {nid}(["{label}"])')
         elif dev.role == "ap":
-            lines.append(f'    {nid}(("{label}"))')
+            lines.append(f'    {nid}{{{{"{label}"}}}}')
         else:
             lines.append(f'    {nid}["{label}"]')
 
@@ -660,7 +660,7 @@ def format_topology_dot(
     style_by_role = {
         "router": ("octagon", "#1d4ed8", "#1e3a8a", "#ffffff"),
         "switch": ("box", "#0f766e", "#134e4a", "#ffffff"),
-        "ap": ("circle", "#b45309", "#78350f", "#ffffff"),
+        "ap": ("hexagon", "#b45309", "#78350f", "#ffffff"),
         "device": ("box", "#334155", "#0f172a", "#ffffff"),
     }
     node_ids: dict[str, str] = {

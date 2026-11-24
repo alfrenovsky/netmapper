@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # Pre-create per-service data bind mount directory owned by the current user
-mkdir -p "$SCRIPT_DIR/data/nettopo"
+mkdir -p "$SCRIPT_DIR/data/netmapper"
 
 do_build=0
 do_test=0
@@ -31,7 +31,7 @@ if [ "$do_build" -eq 1 ]; then
     if [ "$do_test" -eq 0 ] && [ $# -eq 0 ]; then
         exit 0
     fi
-elif ! docker image inspect nettopo:local >/dev/null 2>&1; then
+elif ! docker image inspect netmapper:local >/dev/null 2>&1; then
     docker compose build
 fi
 
@@ -41,11 +41,11 @@ if [ ! -t 1 ]; then
 fi
 
 if [ "$do_test" -eq 1 ]; then
-    exec docker compose "${run_args[@]}" --entrypoint pytest nettopo -o cache_dir=/tmp/pytest_cache -v "$@"
+    exec docker compose "${run_args[@]}" --entrypoint pytest netmapper -o cache_dir=/tmp/pytest_cache -v "$@"
 fi
 
 if [ $# -eq 0 ]; then
     set -- --help
 fi
 
-exec docker compose "${run_args[@]}" nettopo "$@"
+exec docker compose "${run_args[@]}" netmapper "$@"

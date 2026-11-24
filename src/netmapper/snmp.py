@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from nettopo.config import SnmpConfig
+from netmapper.config import SnmpConfig
 
 _OID_LINE_RE = re.compile(r"^(\.\d+(?:\.\d+)*)\s*=\s*(.*)$")
 
@@ -229,7 +229,7 @@ class NetSnmpClient:
             60.0, self.config.timeout * (self.config.retries + 1) * 20.0
         )
 
-        with tempfile.TemporaryDirectory(prefix="nettopo-snmp-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="netmapper-snmp-") as tmpdir:
             os.chmod(tmpdir, 0o700)
             conf_path = Path(tmpdir) / "snmp.conf"
             fd = os.open(conf_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

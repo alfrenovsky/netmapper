@@ -6,7 +6,7 @@ import csv
 import io
 import json
 
-from nettopo.discovery import DiscoveryResult, PortMacs
+from netmapper.discovery import DiscoveryResult, PortMacs
 
 
 def _single_line(text: str | None, *, max_len: int = 120) -> str:

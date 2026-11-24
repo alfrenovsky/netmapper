@@ -8,11 +8,11 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal
 
-from nettopo.discovery import natural_sort_key
-from nettopo.formatters import _render_grid, _single_line
-from nettopo.html_formatter import format_topology_html
-from nettopo.topology import CrawledDevice, PinnedMac, TopologyMap
-from nettopo.vendors import format_vendor_model
+from netmapper.discovery import natural_sort_key
+from netmapper.formatters import _render_grid, _single_line
+from netmapper.html_formatter import format_topology_html
+from netmapper.topology import CrawledDevice, PinnedMac, TopologyMap
+from netmapper.vendors import format_vendor_model
 
 SUPPORTED_GRAPHVIZ_FORMATS: frozenset[str] = frozenset({"svg", "pdf"})
 SUPPORTED_DOT_LAYOUTS: tuple[str, ...] = ("dot", "twopi", "circo", "sfdp")
@@ -651,7 +651,7 @@ def format_topology_dot(
     }
     seed_nid = node_ids.get(topo.seed_device_id)
 
-    lines = ["graph nettopo {"]
+    lines = ["graph netmapper {"]
     if layout == "dot":
         lines.extend(
             [

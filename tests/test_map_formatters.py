@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from nettopo.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
-from nettopo.map_formatters import (
+from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+from netmapper.map_formatters import (
     GraphvizError,
     compile_dot_bytes,
     compile_dot_file,
@@ -20,7 +20,7 @@ from nettopo.map_formatters import (
     format_topology_mermaid,
     format_topology_table,
 )
-from nettopo.topology import (
+from netmapper.topology import (
     CrawledDevice,
     PinnedMac,
     TopologyLink,
@@ -174,7 +174,7 @@ def test_format_topology_mermaid_and_dot() -> None:
     assert "classDef router" in mmd
 
     dot = format_topology_dot(topo)
-    assert dot.startswith("graph nettopo {\n")
+    assert dot.startswith("graph netmapper {\n")
     assert "rankdir=LR;" in dot
     assert "layout=" not in dot
     assert 'n0 [label="Router \\"Core\\"\\n10.0.0.1\\n(1 MACs)", shape="octagon"' in dot
@@ -230,9 +230,9 @@ def test_format_topology_dot_orients_edges_from_seed() -> None:
 
 def test_compile_dot_file_and_bytes_svg_pdf(tmp_path: Path) -> None:
     dot_source = format_topology_dot(_sample_topology())
-    dot_path = tmp_path / "nettopo.dot"
-    svg_path = tmp_path / "out" / "nettopo.svg"
-    pdf_path = tmp_path / "out" / "nettopo.pdf"
+    dot_path = tmp_path / "netmapper.dot"
+    svg_path = tmp_path / "out" / "netmapper.svg"
+    pdf_path = tmp_path / "out" / "netmapper.pdf"
     dot_path.write_text(dot_source, encoding="utf-8")
 
     compile_dot_file(dot_path, svg_path, "svg")
@@ -258,12 +258,12 @@ def test_compile_dot_errors(tmp_path: Path) -> None:
     with pytest.raises(GraphvizError, match="failed"):
         compile_dot_bytes("not valid graphviz {{{", "pdf")
 
-    with patch("nettopo.map_formatters.subprocess.run", side_effect=FileNotFoundError):
+    with patch("netmapper.map_formatters.subprocess.run", side_effect=FileNotFoundError):
         with pytest.raises(GraphvizError, match="not found"):
             compile_dot_bytes("graph g { a -- b; }", "svg")
 
     with patch(
-        "nettopo.map_formatters.subprocess.run",
+        "netmapper.map_formatters.subprocess.run",
         side_effect=subprocess.TimeoutExpired(cmd=["dot"], timeout=1.5),
     ):
         with pytest.raises(GraphvizError, match="timed out"):
@@ -408,13 +408,13 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     topo = _sample_topology()
     rendered = format_topology_html(topo)
     assert rendered.startswith("<!DOCTYPE html>\n")
-    assert '<script id="nettopo-data" type="application/json">' in rendered
+    assert '<script id="netmapper-data" type="application/json">' in rendered
     assert "Collapse APs" in rendered
     assert "Tree (LR)" in rendered
     assert "Radial" in rendered
-    assert 'Router "Core"' not in rendered.split('<script id="nettopo-data"', 1)[1].split("</script>", 1)[0] or "</script>" not in rendered.split('<script id="nettopo-data"', 1)[1].split("</script>", 1)[0]
+    assert 'Router "Core"' not in rendered.split('<script id="netmapper-data"', 1)[1].split("</script>", 1)[0] or "</script>" not in rendered.split('<script id="netmapper-data"', 1)[1].split("</script>", 1)[0]
     # Ensure embedded JSON round-trips back to full topology payload
-    json_block = rendered.split('<script id="nettopo-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    json_block = rendered.split('<script id="netmapper-data" type="application/json">', 1)[1].split("</script>", 1)[0]
     parsed = json.loads(json_block)
     assert parsed["seed"]["device_id"] == 'Router "Core"'
     assert len(parsed["devices"]) == 3

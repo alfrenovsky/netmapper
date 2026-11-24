@@ -7,7 +7,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from nettopo.snmp import SnmpVarBind
+from netmapper.snmp import SnmpVarBind
 
 # SNMPv2-MIB system scalars
 OID_SYS_DESCR = ".1.3.6.1.2.1.1.1.0"

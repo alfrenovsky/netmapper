@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, TextIO
 
-from nettopo.config import SnmpConfig
-from nettopo.mibs import (
+from netmapper.config import SnmpConfig
+from netmapper.mibs import (
     CISCO_ENTERPRISE_PREFIX,
     OID_CISCO_VTP_VLAN_STATE,
     OID_DOT1D_BASE_PORT_IFINDEX,
@@ -46,7 +46,7 @@ from nettopo.mibs import (
     parse_qbridge_fdb,
     parse_str_table,
 )
-from nettopo.snmp import SnmpError, SnmpTimeoutError, SnmpVarBind
+from netmapper.snmp import SnmpError, SnmpTimeoutError, SnmpVarBind
 
 SUPPORTED_DISCOVERY_SOURCES = frozenset({"auto", "bridge", "arp", "all"})
 _SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"

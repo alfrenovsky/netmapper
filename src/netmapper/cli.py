@@ -1,4 +1,4 @@
-"""Command-line entrypoint for nettopo."""
+"""Command-line entrypoint for netmapper."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
-from nettopo import __version__
-from nettopo.config import ConfigError, SnmpConfig, load_snmp_config
-from nettopo.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
-from nettopo.formatters import format_csv, format_json, format_table
-from nettopo.map_formatters import (
+from netmapper import __version__
+from netmapper.config import ConfigError, SnmpConfig, load_snmp_config
+from netmapper.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
+from netmapper.formatters import format_csv, format_json, format_table
+from netmapper.map_formatters import (
     DEFAULT_DOT_LAYOUT,
     SUPPORTED_DOT_LAYOUTS,
     GraphvizError,
@@ -26,8 +26,8 @@ from nettopo.map_formatters import (
     format_topology_mermaid,
     format_topology_table,
 )
-from nettopo.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
-from nettopo.topology import crawl_topology, parse_mac_spec
+from netmapper.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
+from netmapper.topology import crawl_topology, parse_mac_spec
 
 DEFAULT_DATA_DIR = "/app/data"
 _MACS_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
@@ -100,63 +100,63 @@ def _add_snmp_args(cmd_parser: argparse.ArgumentParser) -> None:
     snmp_group = cmd_parser.add_argument_group(
         "SNMP connection overrides (default: project.env / env)"
     )
-    snmp_group.add_argument("--host", help="Target hostname or IP (NETTOPO_HOST)")
-    snmp_group.add_argument("--port", type=int, help="SNMP UDP port (NETTOPO_SNMP_PORT)")
+    snmp_group.add_argument("--host", help="Target hostname or IP (NETMAPPER_HOST)")
+    snmp_group.add_argument("--port", type=int, help="SNMP UDP port (NETMAPPER_SNMP_PORT)")
     snmp_group.add_argument(
         "--snmp-version",
         choices=["2c", "3"],
-        help="SNMP version: 2c or 3 (NETTOPO_SNMP_VERSION)",
+        help="SNMP version: 2c or 3 (NETMAPPER_SNMP_VERSION)",
     )
-    snmp_group.add_argument("--community", help="SNMPv2c community (NETTOPO_SNMP_COMMUNITY)")
+    snmp_group.add_argument("--community", help="SNMPv2c community (NETMAPPER_SNMP_COMMUNITY)")
     snmp_group.add_argument(
         "--fallback-community",
         action="append",
         dest="fallback_communities",
         default=None,
         metavar="COMMUNITY",
-        help="Fallback SNMPv2c community when the primary community fails (repeatable, NETTOPO_SNMP_FALLBACK_COMMUNITIES)",
+        help="Fallback SNMPv2c community when the primary community fails (repeatable, NETMAPPER_SNMP_FALLBACK_COMMUNITIES)",
     )
-    snmp_group.add_argument("--v3-user", help="SNMPv3 security name (NETTOPO_SNMP_V3_USER)")
+    snmp_group.add_argument("--v3-user", help="SNMPv3 security name (NETMAPPER_SNMP_V3_USER)")
     snmp_group.add_argument(
         "--v3-level",
         choices=["noAuthNoPriv", "authNoPriv", "authPriv"],
-        help="SNMPv3 security level (NETTOPO_SNMP_V3_LEVEL)",
+        help="SNMPv3 security level (NETMAPPER_SNMP_V3_LEVEL)",
     )
     snmp_group.add_argument(
         "--v3-auth-proto",
-        help="SNMPv3 auth protocol, e.g. SHA-256 (NETTOPO_SNMP_V3_AUTH_PROTOCOL)",
+        help="SNMPv3 auth protocol, e.g. SHA-256 (NETMAPPER_SNMP_V3_AUTH_PROTOCOL)",
     )
     snmp_group.add_argument(
         "--v3-auth-pass",
-        help="SNMPv3 auth passphrase (NETTOPO_SNMP_V3_AUTH_PASS)",
+        help="SNMPv3 auth passphrase (NETMAPPER_SNMP_V3_AUTH_PASS)",
     )
     snmp_group.add_argument(
         "--v3-priv-proto",
-        help="SNMPv3 priv protocol, e.g. AES (NETTOPO_SNMP_V3_PRIV_PROTOCOL)",
+        help="SNMPv3 priv protocol, e.g. AES (NETMAPPER_SNMP_V3_PRIV_PROTOCOL)",
     )
     snmp_group.add_argument(
         "--v3-priv-pass",
-        help="SNMPv3 priv passphrase (NETTOPO_SNMP_V3_PRIV_PASS)",
+        help="SNMPv3 priv passphrase (NETMAPPER_SNMP_V3_PRIV_PASS)",
     )
     snmp_group.add_argument(
         "--v3-context",
-        help="Optional SNMPv3 context name (NETTOPO_SNMP_V3_CONTEXT)",
+        help="Optional SNMPv3 context name (NETMAPPER_SNMP_V3_CONTEXT)",
     )
     snmp_group.add_argument(
-        "--timeout", type=float, help="SNMP timeout in seconds (NETTOPO_SNMP_TIMEOUT)"
+        "--timeout", type=float, help="SNMP timeout in seconds (NETMAPPER_SNMP_TIMEOUT)"
     )
     snmp_group.add_argument(
-        "--retries", type=int, help="SNMP retry count (NETTOPO_SNMP_RETRIES)"
+        "--retries", type=int, help="SNMP retry count (NETMAPPER_SNMP_RETRIES)"
     )
     snmp_group.add_argument(
         "--max-repetitions",
         type=int,
-        help="snmpbulkwalk max-repetitions (NETTOPO_SNMP_MAX_REPETITIONS)",
+        help="snmpbulkwalk max-repetitions (NETMAPPER_SNMP_MAX_REPETITIONS)",
     )
     snmp_group.add_argument(
         "--walk-mode",
         choices=["bulk", "next"],
-        help="SNMP walk method: bulk or next (NETTOPO_SNMP_WALK_MODE)",
+        help="SNMP walk method: bulk or next (NETMAPPER_SNMP_WALK_MODE)",
     )
     snmp_group.add_argument(
         "--env-file",
@@ -167,7 +167,7 @@ def _add_snmp_args(cmd_parser: argparse.ArgumentParser) -> None:
 def _add_storage_and_debug_args(group: argparse._ArgumentGroup) -> None:
     group.add_argument(
         "--data-dir",
-        help="Output directory inside container (default: NETTOPO_DATA_DIR or /app/data)",
+        help="Output directory inside container (default: NETMAPPER_DATA_DIR or /app/data)",
     )
     group.add_argument(
         "--no-save",
@@ -187,9 +187,9 @@ def _add_storage_and_debug_args(group: argparse._ArgumentGroup) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the top-level CLI parser for nettopo."""
+    """Build the top-level CLI parser for netmapper."""
     parser = argparse.ArgumentParser(
-        prog="nettopo",
+        prog="netmapper",
         description="SNMP network topology and per-port MAC address discovery CLI",
     )
     parser.add_argument(
@@ -348,7 +348,7 @@ def _load_config_from_args(args: argparse.Namespace) -> SnmpConfig:
 
 def _resolve_data_dir(args: argparse.Namespace) -> Path:
     return Path(
-        args.data_dir or os.environ.get("NETTOPO_DATA_DIR") or DEFAULT_DATA_DIR
+        args.data_dir or os.environ.get("NETMAPPER_DATA_DIR") or DEFAULT_DATA_DIR
     )
 
 

@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from nettopo.config import SnmpConfig
-from nettopo.snmp import (
+from netmapper.config import SnmpConfig
+from netmapper.snmp import (
     NetSnmpClient,
     SnmpAuthError,
     SnmpError,
@@ -162,7 +162,7 @@ def test_client_uses_0600_temp_conf_and_hides_credentials_from_argv() -> None:
             stderr="",
         )
 
-    with patch("nettopo.snmp.subprocess.run", side_effect=fake_run):
+    with patch("netmapper.snmp.subprocess.run", side_effect=fake_run):
         vbs = client.walk(".1.3.6.1.2.1.4.35.1.4", hex_strings=True)
 
     cmd = observed["cmd"]
@@ -199,7 +199,7 @@ def test_client_get_and_walk_mode_next_and_error_classification() -> None:
             stderr="",
         )
 
-    with patch("nettopo.snmp.subprocess.run", side_effect=fake_ok):
+    with patch("netmapper.snmp.subprocess.run", side_effect=fake_ok):
         assert client.get([".1.3.6.1.2.1.1.5.0"])[0].value == "gw"
         assert client.walk(".1.3.6.1.2.1.1.5")[0].value == "gw"
 
@@ -211,7 +211,7 @@ def test_client_get_and_walk_mode_next_and_error_classification() -> None:
             stderr="Timeout: No Response from udp:router.example.com:161.",
         )
 
-    with patch("nettopo.snmp.subprocess.run", side_effect=fake_timeout):
+    with patch("netmapper.snmp.subprocess.run", side_effect=fake_timeout):
         with pytest.raises(SnmpTimeoutError):
             client.get([".1.3.6.1.2.1.1.5.0"])
 
@@ -223,10 +223,10 @@ def test_client_get_and_walk_mode_next_and_error_classification() -> None:
             stderr="snmpget: Authentication failure (incorrect password, community or key)",
         )
 
-    with patch("nettopo.snmp.subprocess.run", side_effect=fake_auth):
+    with patch("netmapper.snmp.subprocess.run", side_effect=fake_auth):
         with pytest.raises(SnmpAuthError):
             client.get([".1.3.6.1.2.1.1.5.0"])
 
-    with patch("nettopo.snmp.subprocess.run", side_effect=FileNotFoundError("snmpget")):
+    with patch("netmapper.snmp.subprocess.run", side_effect=FileNotFoundError("snmpget")):
         with pytest.raises(SnmpToolMissingError):
             client.get([".1.3.6.1.2.1.1.5.0"])

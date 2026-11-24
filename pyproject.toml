@@ -1,12 +1,12 @@
 [project]
-name = "nettopo"
+name = "netmapper"
 version = "0.1.0"
 description = "Containerized SNMP network topology and per-port MAC address discovery CLI"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-nettopo = "nettopo.cli:main"
+netmapper = "netmapper.cli:main"
 
 [dependency-groups]
 dev = [
@@ -18,7 +18,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/nettopo"]
+packages = ["src/netmapper"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

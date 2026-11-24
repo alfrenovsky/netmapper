@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nettopo.vendors import (
+from netmapper.vendors import (
     DEFAULT_IEEE_DATA_DIR,
     extract_model_from_sys_descr,
     format_vendor_model,

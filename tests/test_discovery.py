@@ -6,9 +6,9 @@ from collections.abc import Sequence
 
 import pytest
 
-from nettopo.config import SnmpConfig
-from nettopo.discovery import discover_port_macs, natural_sort_key
-from nettopo.mibs import (
+from netmapper.config import SnmpConfig
+from netmapper.discovery import discover_port_macs, natural_sort_key
+from netmapper.mibs import (
     OID_CISCO_VTP_VLAN_STATE,
     OID_DOT1D_BASE_PORT_IFINDEX,
     OID_DOT1D_TP_FDB_PORT,
@@ -29,7 +29,7 @@ from nettopo.mibs import (
     OID_SYS_NAME,
     OID_SYS_OBJECT_ID,
 )
-from nettopo.snmp import SnmpAuthError, SnmpTimeoutError, SnmpVarBind
+from netmapper.snmp import SnmpAuthError, SnmpTimeoutError, SnmpVarBind
 
 
 class FakeSnmpClient:

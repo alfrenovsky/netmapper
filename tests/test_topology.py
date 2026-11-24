@@ -6,8 +6,8 @@ from collections.abc import Sequence
 
 import pytest
 
-from nettopo.config import SnmpConfig
-from nettopo.mibs import (
+from netmapper.config import SnmpConfig
+from netmapper.mibs import (
     OID_DOT1D_BASE_BRIDGE_ADDRESS,
     OID_DOT1D_BASE_PORT_IFINDEX,
     OID_DOT1D_TP_FDB_PORT,
@@ -36,8 +36,8 @@ from nettopo.mibs import (
     OID_SYS_NAME,
     OID_SYS_OBJECT_ID,
 )
-from nettopo.snmp import SnmpTimeoutError, SnmpVarBind
-from nettopo.topology import crawl_topology, parse_mac_spec
+from netmapper.snmp import SnmpTimeoutError, SnmpVarBind
+from netmapper.topology import crawl_topology, parse_mac_spec
 
 
 def _mac_to_oid_suffix(mac: str) -> str:
@@ -914,7 +914,7 @@ def test_locate_pinned_macs_leaf_over_trunk_snmp_enrichment_matched_and_not_foun
     assert "ricoh" in pin_missing.vendor.lower()
 
     # Also test unmanaged segment pinning when observed on unmanaged-segment ports
-    from nettopo.topology import TopologyLink, UnmanagedSegment, locate_pinned_macs
+    from netmapper.topology import TopologyLink, UnmanagedSegment, locate_pinned_macs
 
     host_on_unmanaged = "00:11:22:33:44:99"
     sw_a_mac = "aa:00:00:00:00:02"
@@ -956,9 +956,9 @@ def test_locate_pinned_macs_leaf_over_trunk_snmp_enrichment_matched_and_not_foun
 
 
 def test_resolve_neighbor_interfaces_normalizes_unifi_and_bridge_lldp_ports() -> None:
-    from nettopo.discovery import InterfaceInfo
-    from nettopo.mibs import NeighborEntry
-    from nettopo.topology import _resolve_neighbor_interfaces
+    from netmapper.discovery import InterfaceInfo
+    from netmapper.mibs import NeighborEntry
+    from netmapper.topology import _resolve_neighbor_interfaces
 
     ifaces = [
         InterfaceInfo(26, "0/26", "0/26", "SFP_ 2", "up", None),
@@ -1029,8 +1029,8 @@ def test_crawl_unlimited_depth_default_and_explicit_cap() -> None:
 
 
 def test_classify_device_role_treats_unifi_u6_u7_as_ap_even_with_arp_only() -> None:
-    from nettopo.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
-    from nettopo.topology import classify_device_role
+    from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+    from netmapper.topology import classify_device_role
 
     u6_discovery = DiscoveryResult(
         device=DeviceInfo(

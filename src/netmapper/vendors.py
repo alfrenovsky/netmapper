@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from nettopo.mibs import normalize_mac
+from netmapper.mibs import normalize_mac
 
 DEFAULT_IEEE_DATA_DIR = Path("/usr/share/ieee-data")
 

@@ -1,9 +1,9 @@
 services:
-  nettopo:
+  netmapper:
     build:
       context: .
-      dockerfile: build/nettopo/Dockerfile
-    image: nettopo:local
+      dockerfile: build/netmapper/Dockerfile
+    image: netmapper:local
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
     env_file:
@@ -13,4 +13,4 @@ services:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
-      - ./data/nettopo:/app/data
+      - ./data/netmapper:/app/data

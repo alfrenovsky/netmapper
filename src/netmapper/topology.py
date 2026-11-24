@@ -11,8 +11,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from typing import TextIO
 
-from nettopo.config import SnmpConfig
-from nettopo.discovery import (
+from netmapper.config import SnmpConfig
+from netmapper.discovery import (
     DiscoveryResult,
     InterfaceInfo,
     MacEntry,
@@ -21,7 +21,7 @@ from nettopo.discovery import (
     discover_port_macs,
     natural_sort_key,
 )
-from nettopo.mibs import (
+from netmapper.mibs import (
     OID_CDP_CACHE_ADDRESS,
     OID_CDP_CACHE_DEVICE_ID,
     OID_CDP_CACHE_DEVICE_PORT,
@@ -51,8 +51,8 @@ from nettopo.mibs import (
     parse_lldp_neighbors,
     parse_mikrotik_neighbors,
 )
-from nettopo.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
-from nettopo.vendors import lookup_mac_vendor, resolve_device_vendor_model
+from netmapper.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
+from netmapper.vendors import lookup_mac_vendor, resolve_device_vendor_model
 
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
 

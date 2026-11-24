@@ -1,4 +1,4 @@
-"""Environment and CLI SNMP configuration loader for nettopo."""
+"""Environment and CLI SNMP configuration loader for netmapper."""
 
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ class SnmpConfig:
     def __post_init__(self) -> None:
         host = str(self.host).strip() if self.host is not None else ""
         if not host:
-            raise ConfigError("Target host (NETTOPO_HOST / --host) is required")
+            raise ConfigError("Target host (NETMAPPER_HOST / --host) is required")
         object.__setattr__(self, "host", host)
 
         if not (1 <= self.port <= 65535):
@@ -201,12 +201,12 @@ class SnmpConfig:
         if version == "2c":
             if not community:
                 raise ConfigError(
-                    "SNMPv2c community (NETTOPO_SNMP_COMMUNITY / --community) is required"
+                    "SNMPv2c community (NETMAPPER_SNMP_COMMUNITY / --community) is required"
                 )
         else:
             if not v3_user:
                 raise ConfigError(
-                    "SNMPv3 user (NETTOPO_SNMP_V3_USER / --v3-user) is required"
+                    "SNMPv3 user (NETMAPPER_SNMP_V3_USER / --v3-user) is required"
                 )
             v3_level = str(self.v3_level).strip()
             if v3_level not in SUPPORTED_V3_LEVELS:
@@ -301,24 +301,24 @@ def load_snmp_config(
             return _parse_community_list(ovr[override_key])
         return _parse_community_list(merged_env.get(env_key))
 
-    host = _pick_str("host", "NETTOPO_HOST") or ""
+    host = _pick_str("host", "NETMAPPER_HOST") or ""
     return SnmpConfig(
         host=host,
-        port=_pick_int("port", "NETTOPO_SNMP_PORT", 161),
-        version=_pick_str("version", "NETTOPO_SNMP_VERSION", "2c") or "2c",
-        community=_pick_str("community", "NETTOPO_SNMP_COMMUNITY"),
+        port=_pick_int("port", "NETMAPPER_SNMP_PORT", 161),
+        version=_pick_str("version", "NETMAPPER_SNMP_VERSION", "2c") or "2c",
+        community=_pick_str("community", "NETMAPPER_SNMP_COMMUNITY"),
         fallback_communities=_pick_communities(
-            "fallback_communities", "NETTOPO_SNMP_FALLBACK_COMMUNITIES"
+            "fallback_communities", "NETMAPPER_SNMP_FALLBACK_COMMUNITIES"
         ),
-        v3_user=_pick_str("v3_user", "NETTOPO_SNMP_V3_USER"),
-        v3_level=_pick_str("v3_level", "NETTOPO_SNMP_V3_LEVEL", "authPriv") or "authPriv",
-        v3_auth_protocol=_pick_str("v3_auth_protocol", "NETTOPO_SNMP_V3_AUTH_PROTOCOL"),
-        v3_auth_pass=_pick_str("v3_auth_pass", "NETTOPO_SNMP_V3_AUTH_PASS"),
-        v3_priv_protocol=_pick_str("v3_priv_protocol", "NETTOPO_SNMP_V3_PRIV_PROTOCOL"),
-        v3_priv_pass=_pick_str("v3_priv_pass", "NETTOPO_SNMP_V3_PRIV_PASS"),
-        v3_context=_pick_str("v3_context", "NETTOPO_SNMP_V3_CONTEXT"),
-        timeout=_pick_float("timeout", "NETTOPO_SNMP_TIMEOUT", 3.0),
-        retries=_pick_int("retries", "NETTOPO_SNMP_RETRIES", 2),
-        max_repetitions=_pick_int("max_repetitions", "NETTOPO_SNMP_MAX_REPETITIONS", 25),
-        walk_mode=_pick_str("walk_mode", "NETTOPO_SNMP_WALK_MODE", "bulk") or "bulk",
+        v3_user=_pick_str("v3_user", "NETMAPPER_SNMP_V3_USER"),
+        v3_level=_pick_str("v3_level", "NETMAPPER_SNMP_V3_LEVEL", "authPriv") or "authPriv",
+        v3_auth_protocol=_pick_str("v3_auth_protocol", "NETMAPPER_SNMP_V3_AUTH_PROTOCOL"),
+        v3_auth_pass=_pick_str("v3_auth_pass", "NETMAPPER_SNMP_V3_AUTH_PASS"),
+        v3_priv_protocol=_pick_str("v3_priv_protocol", "NETMAPPER_SNMP_V3_PRIV_PROTOCOL"),
+        v3_priv_pass=_pick_str("v3_priv_pass", "NETMAPPER_SNMP_V3_PRIV_PASS"),
+        v3_context=_pick_str("v3_context", "NETMAPPER_SNMP_V3_CONTEXT"),
+        timeout=_pick_float("timeout", "NETMAPPER_SNMP_TIMEOUT", 3.0),
+        retries=_pick_int("retries", "NETMAPPER_SNMP_RETRIES", 2),
+        max_repetitions=_pick_int("max_repetitions", "NETMAPPER_SNMP_MAX_REPETITIONS", 25),
+        walk_mode=_pick_str("walk_mode", "NETMAPPER_SNMP_WALK_MODE", "bulk") or "bulk",
     )

@@ -6,14 +6,14 @@ import html
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from nettopo.topology import TopologyMap
+    from netmapper.topology import TopologyMap
 
 _HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>nettopo — __TITLE__</title>
+<title>netmapper — __TITLE__</title>
 <style>
   :root {
     --bg: #f1f5f9;
@@ -331,7 +331,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <div class="app">
   <header class="toolbar">
     <div class="brand">
-      <h1>nettopo</h1>
+      <h1>netmapper</h1>
       <span class="stats" id="stats-label"></span>
     </div>
     <div class="btn-group" role="group" aria-label="Layout">
@@ -379,10 +379,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 
-<script id="nettopo-data" type="application/json">__TOPOLOGY_JSON__</script>
+<script id="netmapper-data" type="application/json">__TOPOLOGY_JSON__</script>
 <script>
 (function () {
-  const data = JSON.parse(document.getElementById("nettopo-data").textContent);
+  const data = JSON.parse(document.getElementById("netmapper-data").textContent);
 
   const ROLE_COLORS = {
     router: ["#1d4ed8", "#1e3a8a"],
@@ -1084,7 +1084,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
 def format_topology_html(topo: TopologyMap) -> str:
     """Render an offline, collapsible, interactive HTML topology map."""
-    from nettopo.map_formatters import format_topology_json
+    from netmapper.map_formatters import format_topology_json
 
     raw_json = format_topology_json(topo).strip()
     safe_json = raw_json.replace("<", "\\u003c")

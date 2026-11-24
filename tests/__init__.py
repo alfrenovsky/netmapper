@@ -1,1 +1,1 @@
-# Test package for nettopo.
+# Test package for netmapper.

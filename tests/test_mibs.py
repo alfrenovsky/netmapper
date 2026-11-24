@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nettopo.mibs import (
+from netmapper.mibs import (
     OID_CDP_CACHE_ADDRESS,
     OID_CDP_CACHE_DEVICE_ID,
     OID_CDP_CACHE_DEVICE_PORT,
@@ -55,7 +55,7 @@ from nettopo.mibs import (
     parse_qbridge_fdb,
     parse_str_table,
 )
-from nettopo.snmp import SnmpVarBind
+from netmapper.snmp import SnmpVarBind
 
 
 def test_normalize_mac_and_oid_octets() -> None:

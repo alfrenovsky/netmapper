@@ -10,11 +10,11 @@ from unittest.mock import patch
 
 import pytest
 
-from nettopo.cli import build_parser, main
-from nettopo.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
-from nettopo.formatters import format_csv, format_json, format_table
-from nettopo.map_formatters import GraphvizError
-from nettopo.snmp import SnmpTimeoutError
+from netmapper.cli import build_parser, main
+from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+from netmapper.formatters import format_csv, format_json, format_table
+from netmapper.map_formatters import GraphvizError
+from netmapper.snmp import SnmpTimeoutError
 
 
 def _sample_result() -> DiscoveryResult:
@@ -174,22 +174,22 @@ def test_cli_parser_and_exit_codes(
     assert args.summary is True
 
     # Missing host -> exit 2
-    monkeypatch.delenv("NETTOPO_HOST", raising=False)
-    monkeypatch.delenv("NETTOPO_SNMP_COMMUNITY", raising=False)
+    monkeypatch.delenv("NETMAPPER_HOST", raising=False)
+    monkeypatch.delenv("NETMAPPER_SNMP_COMMUNITY", raising=False)
     rc = main(["macs"])
     assert rc == 2
     assert "Configuration error" in capsys.readouterr().err
 
     # SNMP error -> exit 1
-    with patch("nettopo.cli.discover_port_macs", side_effect=SnmpTimeoutError("timed out")):
+    with patch("netmapper.cli.discover_port_macs", side_effect=SnmpTimeoutError("timed out")):
         rc_snmp = main(["macs", "--host", "rtr.example.com", "--community", "pub"])
     assert rc_snmp == 1
     assert "SNMP error: timed out" in capsys.readouterr().err
 
     # Success with absolute --output file and --debug secret redaction
-    monkeypatch.setenv("NETTOPO_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NETMAPPER_DATA_DIR", str(tmp_path))
     out_file = tmp_path / "macs.json"
-    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+    with patch("netmapper.cli.discover_port_macs", return_value=_sample_result()):
         rc_ok = main(
             [
                 "macs",
@@ -219,11 +219,11 @@ def test_cli_auto_dump_relative_output_no_save_and_ipv6_sanitization(
     tmp_path: Path,
 ) -> None:
     data_dir = tmp_path / "data"
-    monkeypatch.setenv("NETTOPO_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("NETMAPPER_DATA_DIR", str(data_dir))
 
     # 1. Default auto-dump across table, json, and csv formats
     for fmt, ext in (("table", "txt"), ("json", "json"), ("csv", "csv")):
-        with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+        with patch("netmapper.cli.discover_port_macs", return_value=_sample_result()):
             rc = main(
                 [
                     "macs",
@@ -243,7 +243,7 @@ def test_cli_auto_dump_relative_output_no_save_and_ipv6_sanitization(
         assert f"Saved output to {expected}" in captured.err
 
     # 2. Relative -o resolves inside data_dir without printing to stdout
-    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+    with patch("netmapper.cli.discover_port_macs", return_value=_sample_result()):
         rc_rel = main(
             [
                 "macs",
@@ -266,7 +266,7 @@ def test_cli_auto_dump_relative_output_no_save_and_ipv6_sanitization(
 
     # 3. --no-save writes only to stdout and creates no files
     no_save_dir = tmp_path / "nosave"
-    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+    with patch("netmapper.cli.discover_port_macs", return_value=_sample_result()):
         rc_ns = main(
             [
                 "macs",
@@ -287,7 +287,7 @@ def test_cli_auto_dump_relative_output_no_save_and_ipv6_sanitization(
 
     # 4. IPv6 host sanitizes colons out of generated filename
     ipv6_dir = tmp_path / "ipv6"
-    with patch("nettopo.cli.discover_port_macs", return_value=_sample_result()):
+    with patch("netmapper.cli.discover_port_macs", return_value=_sample_result()):
         rc_v6 = main(
             [
                 "macs",
@@ -314,7 +314,7 @@ def test_cli_map_formats_per_device_and_validation(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    from nettopo.topology import CrawledDevice, TopologyLink, TopologyMap
+    from netmapper.topology import CrawledDevice, TopologyLink, TopologyMap
 
     sample_res = _sample_result()
     sample_topo = TopologyMap(
@@ -339,8 +339,8 @@ def test_cli_map_formats_per_device_and_validation(
     )
 
     # Missing host -> exit 2
-    monkeypatch.delenv("NETTOPO_HOST", raising=False)
-    monkeypatch.delenv("NETTOPO_SNMP_COMMUNITY", raising=False)
+    monkeypatch.delenv("NETMAPPER_HOST", raising=False)
+    monkeypatch.delenv("NETMAPPER_SNMP_COMMUNITY", raising=False)
     assert main(["map"]) == 2
     assert "Configuration error" in capsys.readouterr().err
 
@@ -352,8 +352,8 @@ def test_cli_map_formats_per_device_and_validation(
 
     # --format all + --save-per-device writes 6 topology files (including svg/pdf) + devices/*.json
     data_dir = tmp_path / "mapdata"
-    monkeypatch.setenv("NETTOPO_DATA_DIR", str(data_dir))
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    monkeypatch.setenv("NETMAPPER_DATA_DIR", str(data_dir))
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc = main(
             [
                 "map",
@@ -379,7 +379,7 @@ def test_cli_map_formats_per_device_and_validation(
     assert (data_dir / "devices" / "core-rtr_macs.json").is_file()
 
     # Relative -o with --format all uses custom stem (stripping known suffixes) and suppresses stdout
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_stem = main(
             [
                 "map",
@@ -398,7 +398,7 @@ def test_cli_map_formats_per_device_and_validation(
     for ext in ("txt", "json", "mmd", "dot", "html", "svg", "pdf"):
         assert (data_dir / f"campus.{ext}").is_file()
 
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_pdf_suffix = main(
             [
                 "map",
@@ -419,7 +419,7 @@ def test_cli_map_formats_per_device_and_validation(
 
     # Standalone --format svg saves file with empty stdout; --no-save prints SVG to stdout
     svg_dir = tmp_path / "map_svg"
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_svg = main(
             [
                 "map",
@@ -440,7 +440,7 @@ def test_cli_map_formats_per_device_and_validation(
     assert f"Saved output to {svg_dir / 'rtr.example.com_topology.svg'}" in captured_svg.err
 
     svg_nosave_dir = tmp_path / "map_svg_nosave"
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_svg_ns = main(
             [
                 "map",
@@ -461,7 +461,7 @@ def test_cli_map_formats_per_device_and_validation(
 
     # Standalone --format pdf saves valid PDF with empty stdout; --no-save without -o fails with 2
     pdf_dir = tmp_path / "map_pdf"
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_pdf = main(
             [
                 "map",
@@ -500,8 +500,8 @@ def test_cli_map_formats_per_device_and_validation(
 
     # Graphviz failure in --format all or standalone --format svg exits with 1
     with (
-        patch("nettopo.cli.crawl_topology", return_value=sample_topo),
-        patch("nettopo.cli.compile_dot_file", side_effect=GraphvizError("dot failed")),
+        patch("netmapper.cli.crawl_topology", return_value=sample_topo),
+        patch("netmapper.cli.compile_dot_file", side_effect=GraphvizError("dot failed")),
     ):
         rc_gv_all = main(
             [
@@ -520,8 +520,8 @@ def test_cli_map_formats_per_device_and_validation(
     assert "Graphviz error: dot failed" in capsys.readouterr().err
 
     with (
-        patch("nettopo.cli.crawl_topology", return_value=sample_topo),
-        patch("nettopo.cli.compile_dot_bytes", side_effect=GraphvizError("dot crashed")),
+        patch("netmapper.cli.crawl_topology", return_value=sample_topo),
+        patch("netmapper.cli.compile_dot_bytes", side_effect=GraphvizError("dot crashed")),
     ):
         rc_gv_single = main(
             [
@@ -541,7 +541,7 @@ def test_cli_map_formats_per_device_and_validation(
 
     # --no-save writes only stdout; non-debug progress prints to stderr
     no_save_dir = tmp_path / "map_nosave"
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo) as mock_ns_crawl:
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo) as mock_ns_crawl:
         rc_ns = main(
             [
                 "map",
@@ -563,7 +563,7 @@ def test_cli_map_formats_per_device_and_validation(
     assert not no_save_dir.exists()
 
     # Repeatable --mac forwards normalized (mac, label) pairs and rejects invalid MACs upfront
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo) as mock_crawl:
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo) as mock_crawl:
         rc_mac = main(
             [
                 "map",
@@ -585,7 +585,7 @@ def test_cli_map_formats_per_device_and_validation(
         ("00:80:91:00:00:01", None),
     ]
 
-    with patch("nettopo.cli.crawl_topology") as mock_bad_crawl:
+    with patch("netmapper.cli.crawl_topology") as mock_bad_crawl:
         rc_bad_mac = main(
             [
                 "map",
@@ -602,7 +602,7 @@ def test_cli_map_formats_per_device_and_validation(
     mock_bad_crawl.assert_not_called()
 
     # --layout twopi switches Graphviz DOT output from default rankdir=LR to concentric twopi
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_layout = main(
             [
                 "map",
@@ -622,7 +622,7 @@ def test_cli_map_formats_per_device_and_validation(
 
     # Standalone --format html saves file quietly; --no-save writes HTML to stdout
     html_dir = tmp_path / "map_html"
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_html = main(
             [
                 "map",
@@ -641,7 +641,7 @@ def test_cli_map_formats_per_device_and_validation(
     assert captured_html.out == ""
     assert "<!DOCTYPE html>" in (html_dir / "rtr.example.com_topology.html").read_text(encoding="utf-8")
 
-    with patch("nettopo.cli.crawl_topology", return_value=sample_topo):
+    with patch("netmapper.cli.crawl_topology", return_value=sample_topo):
         rc_html_ns = main(
             [
                 "map",
@@ -659,7 +659,7 @@ def test_cli_map_formats_per_device_and_validation(
 
 
 def test_cli_macs_fallback_community_retries_on_timeout(capsys) -> None:
-    from nettopo.snmp import SnmpTimeoutError
+    from netmapper.snmp import SnmpTimeoutError
 
     seen_communities: list[str | None] = []
 
@@ -669,7 +669,7 @@ def test_cli_macs_fallback_community_retries_on_timeout(capsys) -> None:
             raise SnmpTimeoutError("Timed out")
         return _sample_result()
 
-    with patch("nettopo.cli.discover_port_macs", side_effect=_fake_discover):
+    with patch("netmapper.cli.discover_port_macs", side_effect=_fake_discover):
         rc = main(
             [
                 "macs",
@@ -688,7 +688,7 @@ def test_cli_macs_fallback_community_retries_on_timeout(capsys) -> None:
 
 
 def test_cli_map_probe_arp_vendor_implies_probe_arp(tmp_path: Path) -> None:
-    from nettopo.topology import TopologyMap
+    from netmapper.topology import TopologyMap
 
     empty_topo = TopologyMap(
         seed_host="rtr.example.com",
@@ -698,7 +698,7 @@ def test_cli_map_probe_arp_vendor_implies_probe_arp(tmp_path: Path) -> None:
         unmanaged_segments=(),
         unreachable=(),
     )
-    with patch("nettopo.cli.crawl_topology", return_value=empty_topo) as mock_crawl:
+    with patch("netmapper.cli.crawl_topology", return_value=empty_topo) as mock_crawl:
         rc = main(
             [
                 "map",

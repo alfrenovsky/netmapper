@@ -1260,3 +1260,54 @@ def test_default_auto_probe_arp_discovers_infra_and_crawls_behind_it() -> None:
         auto_probe_arp=False,
     )
     assert [d.device_id for d in topo_disabled.devices] == ["CoreRouter"]
+
+
+def test_jetdirect_printers_are_excluded_during_crawl() -> None:
+    rtr_mac = "aa:bb:cc:dd:ee:01"
+    hp_printer_mac = "00:11:0a:aa:bb:cc"  # Hewlett Packard OUI
+
+    devices_by_host = {
+        "10.0.0.1": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CoreRouter"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "ether1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_IP_NET_TO_MEDIA_PHYS: [
+                    SnmpVarBind(
+                        f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.88",
+                        "Hex-STRING",
+                        _mac_to_hex(hp_printer_mac),
+                    ),
+                ],
+            },
+        },
+        "10.0.0.88": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "NPI123456"),
+                OID_SYS_DESCR: SnmpVarBind(
+                    OID_SYS_DESCR,
+                    "STRING",
+                    "HP ETHERNET MULTI-ENVIRONMENT,ROM none,JETDIRECT,JD153",
+                ),
+                OID_SYS_OBJECT_ID: SnmpVarBind(
+                    OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.11.2.3.9.1"
+                ),
+            },
+            "walks": {},
+        },
+    }
+
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        probe_arp=True,
+    )
+    assert [d.device_id for d in topo.devices] == ["CoreRouter"]

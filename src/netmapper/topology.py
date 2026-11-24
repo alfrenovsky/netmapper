@@ -97,6 +97,23 @@ _AP_KEYWORDS = (
     "access point",
 )
 _ROUTER_KEYWORDS = ("routeros", "rb1100", "ccr", "vyos", "frr", "cisco ios")
+_PRINTER_KEYWORDS = (
+    "jetdirect",
+    "laserjet",
+    "officejet",
+    "deskjet",
+    "designjet",
+    "pagewide",
+)
+_JETDIRECT_OID_PREFIX = ".1.3.6.1.4.1.11.2.3.9.1"
+
+
+def _is_printer_device(sys_descr: str | None, sys_object_id: str | None) -> bool:
+    oid = (sys_object_id or "").strip()
+    if oid.startswith(_JETDIRECT_OID_PREFIX):
+        return True
+    descr = (sys_descr or "").lower()
+    return any(kw in descr for kw in _PRINTER_KEYWORDS)
 
 
 @dataclass(frozen=True)
@@ -439,8 +456,16 @@ def _quick_snmp_probe(
     ):
         client = factory(candidate)
         try:
-            vbs = client.get([OID_SYS_OBJECT_ID])
+            vbs = client.get([OID_SYS_OBJECT_ID, OID_SYS_DESCR])
             if vbs:
+                sys_oid = next(
+                    (vb.value for vb in vbs if vb.oid == OID_SYS_OBJECT_ID), None
+                )
+                sys_descr = next(
+                    (vb.value for vb in vbs if vb.oid == OID_SYS_DESCR), None
+                )
+                if _is_printer_device(sys_descr, sys_oid):
+                    return None
                 return base_config.with_overrides(host=ip, community=candidate.community)
         except (SnmpTimeoutError, SnmpAuthError):
             continue
@@ -1123,6 +1148,15 @@ def crawl_topology(
         visited_hosts.add(seed)
 
     def _merge_or_append(dev: CrawledDevice, is_seed_item: bool) -> CrawledDevice | None:
+        if not is_seed_item and _is_printer_device(
+            dev.discovery.device.sys_descr, dev.discovery.device.sys_object_id
+        ):
+            _debug_log(
+                debug,
+                err_stream,
+                f"Skipping printer device {dev.device_id} ({dev.mgmt_ip})",
+            )
+            return None
         existing_idx: int | None = None
         for ip in dev.all_ips:
             if ip in ip_to_idx:

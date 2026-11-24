@@ -21,6 +21,8 @@ from netmapper.snmp import NetSnmpClient, SnmpError
 _SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _MIKROTIK_PEN_PREFIX = ".1.3.6.1.4.1.14988."
 _SWOS_COM_RE = re.compile(r"(\bcom\s*:\s*)(['\"])([^'\"]*)\2")
+_SWOS_EN_RE = re.compile(r"(\ben\s*:\s*)(0x[0-9a-fA-F]+|\d+)")
+_SWOS_PLATFORM_RE = re.compile(r"\bmikrotik\s+2\.\d+", re.IGNORECASE)
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 
@@ -69,7 +71,12 @@ def detect_mikrotik_os(
     oid = (sys_object_id or "").strip()
     descr = (sys_descr or "").lower()
     mdl = (model or "").upper()
-    if oid == _SWOS_SYS_OBJECT_ID or "swos" in descr or mdl.startswith("CSS"):
+    if (
+        oid == _SWOS_SYS_OBJECT_ID
+        or "swos" in descr
+        or mdl.startswith("CSS")
+        or bool(_SWOS_PLATFORM_RE.search(sys_descr or ""))
+    ):
         return "swos"
     return "routeros"
 
@@ -80,48 +87,84 @@ def load_targets_from_topology_json(
     only_community: str | None = None,
     hosts: Sequence[str] = (),
     os_filter: str | None = None,
+    include_unreachable: bool = False,
+    unreachable_only: bool = False,
 ) -> list[MikroTikTarget]:
     """Load MikroTik targets from a `netmapper map --format json` file."""
     payload = json.loads(path.read_text(encoding="utf-8"))
-    devices = payload.get("devices", [])
     host_set = {h.strip() for h in hosts if h.strip()}
 
     targets: list[MikroTikTarget] = []
-    for dev in devices:
-        vendor = (dev.get("vendor") or "").strip().lower()
-        sys_oid = (dev.get("sys_object_id") or "").strip()
-        if vendor != "mikrotik" and not sys_oid.startswith(_MIKROTIK_PEN_PREFIX):
-            continue
+    seen_ips: set[str] = set()
 
-        device_id = str(dev.get("device_id") or dev.get("mgmt_ip") or "")
-        mgmt_ip = str(dev.get("mgmt_ip") or "")
-        if not mgmt_ip:
-            continue
+    if not unreachable_only:
+        for dev in payload.get("devices", []):
+            vendor = (dev.get("vendor") or "").strip().lower()
+            sys_oid = (dev.get("sys_object_id") or "").strip()
+            if vendor != "mikrotik" and not sys_oid.startswith(_MIKROTIK_PEN_PREFIX):
+                continue
 
-        if host_set and mgmt_ip not in host_set and device_id not in host_set:
-            continue
+            device_id = str(dev.get("device_id") or dev.get("mgmt_ip") or "")
+            mgmt_ip = str(dev.get("mgmt_ip") or "")
+            if not mgmt_ip or mgmt_ip in seen_ips:
+                continue
 
-        recorded_comm = dev.get("snmp_community")
-        if only_community is not None and recorded_comm != only_community:
-            continue
+            if host_set and mgmt_ip not in host_set and device_id not in host_set:
+                continue
 
-        os_kind = detect_mikrotik_os(
-            sys_object_id=sys_oid,
-            sys_descr=dev.get("sys_descr"),
-            model=dev.get("model"),
-        )
-        if os_filter and os_kind != os_filter:
-            continue
+            recorded_comm = dev.get("snmp_community")
+            if only_community is not None and recorded_comm != only_community:
+                continue
 
-        targets.append(
-            MikroTikTarget(
-                device_id=device_id,
-                mgmt_ip=mgmt_ip,
-                os_kind=os_kind,
+            os_kind = detect_mikrotik_os(
+                sys_object_id=sys_oid,
+                sys_descr=dev.get("sys_descr"),
                 model=dev.get("model"),
-                current_community=recorded_comm,
             )
-        )
+            if os_filter and os_kind != os_filter:
+                continue
+
+            seen_ips.add(mgmt_ip)
+            targets.append(
+                MikroTikTarget(
+                    device_id=device_id,
+                    mgmt_ip=mgmt_ip,
+                    os_kind=os_kind,
+                    model=dev.get("model"),
+                    current_community=recorded_comm,
+                )
+            )
+
+    if include_unreachable or unreachable_only:
+        for unreach in payload.get("unreachable", []):
+            platform = str(unreach.get("platform") or "")
+            protocol = str(unreach.get("protocol") or "").lower()
+            if "mikrotik" not in platform.lower() and protocol != "mndp":
+                continue
+
+            mgmt_ip = str(unreach.get("host") or "").strip()
+            if not mgmt_ip or mgmt_ip in seen_ips:
+                continue
+
+            device_id = str(unreach.get("name") or mgmt_ip)
+            if host_set and mgmt_ip not in host_set and device_id not in host_set:
+                continue
+
+            os_kind = detect_mikrotik_os(sys_descr=platform)
+            if os_filter and os_kind != os_filter:
+                continue
+
+            seen_ips.add(mgmt_ip)
+            targets.append(
+                MikroTikTarget(
+                    device_id=device_id,
+                    mgmt_ip=mgmt_ip,
+                    os_kind=os_kind,
+                    model=platform or None,
+                    current_community=None,
+                )
+            )
+
     return targets
 
 
@@ -142,6 +185,23 @@ def encode_swos_string(value: str, *, use_hex: bool = True) -> str:
     if use_hex:
         return value.encode("utf-8").hex()
     return value
+
+
+def ensure_swos_snmp_enabled(body: str) -> tuple[bool, str]:
+    """Return (was_enabled, updated_body) ensuring SwOS /snmp.b has en enabled."""
+    match = _SWOS_EN_RE.search(body)
+    if match is None:
+        return True, body
+    raw_val = match.group(2)
+    try:
+        was_enabled = int(raw_val, 0) != 0
+    except ValueError:
+        was_enabled = True
+    if was_enabled:
+        return True, body
+    enabled_literal = "0x01" if raw_val.lower().startswith("0x") else "1"
+    updated = body[: match.start(2)] + enabled_literal + body[match.end(2) :]
+    return False, updated
 
 
 def parse_and_update_swos_snmp_payload(
@@ -209,20 +269,27 @@ def _update_swos_device(
                 f"HTTP {resp.status_code} reading {url}"
             )
 
+        was_enabled, enabled_body = ensure_swos_snmp_enabled(resp.text)
         current, updated_body, enc_mode = parse_and_update_swos_snmp_payload(
-            resp.text, new_community
+            enabled_body, new_community
         )
-        if current == new_community:
-            return "already_set", f"SwOS com already '{new_community}'"
-        if old_community and current != old_community:
+        if current == new_community and was_enabled:
+            return "already_set", f"SwOS SNMP enabled and com already '{new_community}'"
+        if (
+            old_community
+            and was_enabled
+            and current
+            and current != old_community
+        ):
             return (
                 "skipped",
                 f"SwOS com is '{current}' (expected '{old_community}')",
             )
+        enable_note = " (and enable SNMP)" if not was_enabled else ""
         if not apply:
             return (
                 "dry_run",
-                f"Would set SwOS com '{current}' -> '{new_community}' ({enc_mode})",
+                f"Would set SwOS com '{current}' -> '{new_community}'{enable_note} ({enc_mode})",
             )
 
         try:
@@ -239,7 +306,7 @@ def _update_swos_device(
             raise MikroTikAdminError(
                 f"HTTP {post_resp.status_code} updating {url}"
             )
-        return "updated", f"SwOS com '{current}' -> '{new_community}'"
+        return "updated", f"SwOS com '{current}' -> '{new_community}'{enable_note}"
 
     raise MikroTikAdminError(last_err)
 
@@ -290,32 +357,51 @@ def _update_routeros_device(
             raise MikroTikAdminError(f"SSH connection failed: {exc}") from exc
 
         try:
+            snmp_status_out = _exec_ssh_command(client, "/snmp print", timeout)
+            snmp_enabled = "enabled: no" not in snmp_status_out.lower()
+
             out = _exec_ssh_command(client, "/snmp community print terse", timeout)
             existing = _parse_routeros_communities(out)
             has_old = old_community in existing if old_community else False
             has_new = new_community in existing
 
-            if has_new and not has_old:
-                return "already_set", f"RouterOS already has '{new_community}'"
+            cmds: list[str] = []
+            descs: list[str] = []
+            if not snmp_enabled:
+                cmds.append("/snmp set enabled=yes")
+                descs.append("enable SNMP")
 
-            if has_old and not has_new:
-                cmd = (
+            if has_new and not has_old:
+                pass
+            elif has_old and not has_new:
+                cmds.append(
                     f"/snmp community set [find name={_ros_quote(old_community)}] "
                     f"name={_ros_quote(new_community)}"
                 )
-                desc = f"rename '{old_community}' -> '{new_community}'"
+                descs.append(f"rename '{old_community}' -> '{new_community}'")
             elif has_old and has_new:
-                cmd = f"/snmp community remove [find name={_ros_quote(old_community)}]"
-                desc = f"remove '{old_community}' ('{new_community}' already exists)"
+                cmds.append(
+                    f"/snmp community remove [find name={_ros_quote(old_community)}]"
+                )
+                descs.append(
+                    f"remove '{old_community}' ('{new_community}' already exists)"
+                )
             else:
-                cmd = f"/snmp community add name={_ros_quote(new_community)}"
-                desc = f"add '{new_community}' ('{old_community}' not present)"
+                cmds.append(f"/snmp community add name={_ros_quote(new_community)}")
+                descs.append(
+                    f"add '{new_community}' ('{old_community}' not present)"
+                )
 
+            if not cmds:
+                return "already_set", f"RouterOS SNMP enabled and has '{new_community}'"
+
+            joined_cmds = "; ".join(cmds)
             if not apply:
-                return "dry_run", f"Would run: {cmd}"
+                return "dry_run", f"Would run: {joined_cmds}"
 
-            _exec_ssh_command(client, cmd, timeout)
-            return "updated", f"RouterOS {desc}"
+            for cmd in cmds:
+                _exec_ssh_command(client, cmd, timeout)
+            return "updated", f"RouterOS {', '.join(descs)}"
         finally:
             client.close()
 

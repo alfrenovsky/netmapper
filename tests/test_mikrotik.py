@@ -138,7 +138,9 @@ def test_update_swos_and_routeros_dry_run_and_apply() -> None:
 
         def exec_command(self, cmd: str, timeout=None):  # type: ignore[no-untyped-def]
             ssh_commands.append(cmd)
-            if "print" in cmd:
+            if cmd == "/snmp print":
+                out = b"          enabled: yes\n"
+            elif "print" in cmd:
                 out = b' 0 * name="public" addresses=::/0 security=none\n'
             else:
                 out = b""
@@ -169,7 +171,7 @@ def test_update_swos_and_routeros_dry_run_and_apply() -> None:
     )
     assert [r.status for r in dry_results] == ["dry_run", "dry_run"]
     assert swos_state["posts"] == []
-    assert ssh_commands == ["/snmp community print terse"]
+    assert ssh_commands == ["/snmp print", "/snmp community print terse"]
 
     # 2. Apply updates both and verifies via SNMP
     ssh_commands.clear()
@@ -189,6 +191,7 @@ def test_update_swos_and_routeros_dry_run_and_apply() -> None:
     assert len(swos_state["posts"]) == 1
     assert "6e6577636f6d6d" in swos_state["posts"][0]
     assert ssh_commands == [
+        "/snmp print",
         "/snmp community print terse",
         '/snmp community set [find name="public"] name="newcomm"',
     ]
@@ -214,3 +217,130 @@ def test_cli_set_community_missing_topology_returns_2(
         ]
     )
     assert rc == 2
+
+
+def test_unreachable_mikrotiks_enable_snmp_and_env_default_community(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    topo_file = tmp_path / "topo.json"
+    topo_file.write_text(
+        json.dumps(
+            {
+                "devices": [
+                    {
+                        "device_id": "MainRouter",
+                        "mgmt_ip": "10.0.0.1",
+                        "vendor": "MikroTik",
+                        "model": "RB1100x4",
+                        "sys_object_id": ".1.3.6.1.4.1.14988.1",
+                        "snmp_community": "newcomm",
+                    }
+                ],
+                "unreachable": [
+                    {
+                        "name": "SW-DTICS",
+                        "host": "10.65.0.4",
+                        "platform": "MikroTik 2.18",
+                        "protocol": "mndp",
+                    },
+                    {
+                        "name": "AP-FLOOR-1",
+                        "host": "10.0.1.3",
+                        "platform": "MikroTik 7.20.2 (stable)",
+                        "protocol": "mndp",
+                    },
+                    {
+                        "name": "Printer",
+                        "host": "10.0.1.99",
+                        "platform": "Toshiba",
+                        "protocol": "lldp",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    unreach = load_targets_from_topology_json(topo_file, unreachable_only=True)
+    assert [(t.device_id, t.mgmt_ip, t.os_kind) for t in unreach] == [
+        ("SW-DTICS", "10.65.0.4", "swos"),
+        ("AP-FLOOR-1", "10.0.1.3", "routeros"),
+    ]
+
+    swos_posts: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "") -> None:
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 300
+            self.text = text
+
+    class FakeSession:
+        def get(self, url: str, auth=None, timeout=None):  # type: ignore[no-untyped-def]
+            return FakeResp(200, "{en:0x00,com:'',ci:''}")
+
+        def post(self, url: str, data=None, auth=None, timeout=None):  # type: ignore[no-untyped-def]
+            swos_posts.append(data.decode("utf-8"))
+            return FakeResp(200, "")
+
+    ssh_cmds: list[str] = []
+
+    class FakeChannel:
+        def recv_exit_status(self) -> int:
+            return 0
+
+    class FakeStream:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self.channel = FakeChannel()
+
+        def read(self) -> bytes:
+            return self._data
+
+    class FakeSSHClient:
+        def set_missing_host_key_policy(self, policy) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+        def connect(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+        def exec_command(self, cmd: str, timeout=None):  # type: ignore[no-untyped-def]
+            ssh_cmds.append(cmd)
+            if cmd == "/snmp print":
+                return (MagicMock(), FakeStream(b"  enabled: no\n"), FakeStream(b""))
+            return (MagicMock(), FakeStream(b""), FakeStream(b""))
+
+        def close(self) -> None:
+            pass
+
+    results = update_mikrotik_communities(
+        unreach,
+        [AdminCredential("admin", "secret")],
+        old_community="public",
+        new_community="newcomm",
+        apply=True,
+        verify=False,
+        session_factory=FakeSession,
+        ssh_client_factory=FakeSSHClient,
+    )
+    assert [r.status for r in results] == ["updated", "updated"]
+    assert swos_posts == ["{en:0x01,com:'6e6577636f6d6d',ci:''}"]
+    assert "/snmp set enabled=yes" in ssh_cmds
+    assert '/snmp community add name="newcomm"' in ssh_cmds
+
+    # CLI defaults --new-community from NETMAPPER_SNMP_COMMUNITY
+    monkeypatch.setenv("NETMAPPER_SNMP_COMMUNITY", "newcomm")
+    monkeypatch.setenv("NETMAPPER_HOST", "router.example.com")
+    rc = main(
+        [
+            "set-community",
+            "--topology-json",
+            str(topo_file),
+            "--unreachable-only",
+            "--host",
+            "10.99.99.99",
+            "--password",
+            "secret",
+        ]
+    )
+    assert rc == 0

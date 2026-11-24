@@ -322,14 +322,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only target devices whose recorded snmp_community in topology JSON matches this value",
     )
     set_comm.add_argument(
+        "--include-unreachable",
+        action="store_true",
+        help="Also target unreachable MikroTik neighbors recorded in topology JSON",
+    )
+    set_comm.add_argument(
+        "--unreachable-only",
+        action="store_true",
+        help="Only target unreachable MikroTik neighbors recorded in topology JSON",
+    )
+    set_comm.add_argument(
         "--old-community",
         default="public",
         help="Existing community name to replace (default: public)",
     )
     set_comm.add_argument(
         "--new-community",
-        required=True,
-        help="New SNMPv2c community name to set (e.g. newcomm)",
+        default=None,
+        help="New SNMPv2c community name to set (default: NETMAPPER_SNMP_COMMUNITY from project.env)",
     )
     set_comm.add_argument(
         "--username",
@@ -653,11 +663,23 @@ def _run_set_community(args: argparse.Namespace) -> int:
         print(f"Configuration error: topology JSON not found: {topo_path}", file=sys.stderr)
         return 2
 
+    new_community = args.new_community or (
+        os.environ.get("NETMAPPER_SNMP_COMMUNITY") or ""
+    ).strip()
+    if not new_community:
+        print(
+            "Configuration error: --new-community or NETMAPPER_SNMP_COMMUNITY is required",
+            file=sys.stderr,
+        )
+        return 2
+
     targets = load_targets_from_topology_json(
         topo_path,
         only_community=args.from_community,
         hosts=args.hosts,
         os_filter=args.os_filter,
+        include_unreachable=args.include_unreachable,
+        unreachable_only=args.unreachable_only,
     )
     if args.limit is not None:
         targets = targets[: args.limit]
@@ -687,7 +709,7 @@ def _run_set_community(args: argparse.Namespace) -> int:
         targets,
         credentials,
         old_community=args.old_community,
-        new_community=args.new_community,
+        new_community=new_community,
         apply=args.apply,
         verify=not args.skip_verify,
         workers=args.workers,

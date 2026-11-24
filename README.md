@@ -155,6 +155,10 @@ By default, `netmapper map` dumps the output directly inside `/app/data` (host `
 # Canary test on 1 device, then apply to all
 ./netmapper.sh set-community --from-community public --old-community public --new-community newcomm --limit 1 --apply
 ./netmapper.sh set-community --from-community public --old-community public --new-community newcomm --apply
+
+# Enable SNMP and set NETMAPPER_SNMP_COMMUNITY on unreachable MikroTik neighbors
+./netmapper.sh set-community --unreachable-only
+./netmapper.sh set-community --unreachable-only --apply
 ```
 
 ### Direct `docker compose` Equivalents

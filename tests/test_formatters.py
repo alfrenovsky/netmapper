@@ -545,3 +545,72 @@ def test_cli_map_probe_arp_vendor_implies_probe_arp(tmp_path: Path) -> None:
         )
     assert rc2 == 0
     assert mock_no_arp.call_args.kwargs["auto_probe_arp"] is False
+
+
+def test_cli_map_layout_all_writes_all_layouts(tmp_path: Path) -> None:
+    from netmapper.discovery import DeviceInfo, DiscoveryResult
+    from netmapper.topology import CrawledDevice, TopologyMap
+
+    dev = CrawledDevice(
+        device_id="Router",
+        mgmt_ip="10.0.0.1",
+        all_ips=("10.0.0.1",),
+        chassis_mac=None,
+        own_macs=frozenset(),
+        role="router",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.1", "Router", "RouterOS", ".1"),
+            ports=(),
+            sources_used=(),
+        ),
+        neighbors=(),
+        depth=0,
+    )
+    topo = TopologyMap(
+        seed_host="10.0.0.1",
+        seed_device_id="Router",
+        devices=(dev,),
+        links=(),
+        unmanaged_segments=(),
+        unreachable=(),
+    )
+    data_dir = tmp_path / "data"
+    with patch("netmapper.cli.crawl_topology", return_value=topo):
+        rc = main(
+            [
+                "map",
+                "--host",
+                "10.0.0.1",
+                "--community",
+                "pub",
+                "--format",
+                "all",
+                "--layout",
+                "all",
+                "--data-dir",
+                str(data_dir),
+            ]
+        )
+    assert rc == 0
+    assert (data_dir / "10.0.0.1_topology.txt").is_file()
+    assert (data_dir / "10.0.0.1_topology.html").is_file()
+    for layout in ("dot", "twopi", "circo", "sfdp"):
+        assert (data_dir / f"10.0.0.1_topology_{layout}.dot").is_file()
+        assert (data_dir / f"10.0.0.1_topology_{layout}.svg").is_file()
+        assert (data_dir / f"10.0.0.1_topology_{layout}.pdf").is_file()
+
+    rc_nosave = main(
+        [
+            "map",
+            "--host",
+            "10.0.0.1",
+            "--community",
+            "pub",
+            "--format",
+            "svg",
+            "--layout",
+            "all",
+            "--no-save",
+        ]
+    )
+    assert rc_nosave == 2

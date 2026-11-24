@@ -219,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     map_group.add_argument(
         "--layout",
-        choices=list(SUPPORTED_DOT_LAYOUTS),
+        choices=[*SUPPORTED_DOT_LAYOUTS, "all"],
         default=DEFAULT_DOT_LAYOUT,
         help=f"Graphviz diagram layout engine for dot/svg/pdf/all (default: {DEFAULT_DOT_LAYOUT})",
     )
@@ -444,6 +444,10 @@ def _write_output_file(path: Path, content: str) -> None:
     _write_output_bytes(path, content.encode("utf-8"))
 
 
+def _with_layout_suffix(path: Path, layout: str) -> Path:
+    return path.with_name(f"{path.stem}_{layout}{path.suffix}")
+
+
 def _render_map_format(
     topo,
     fmt: str,
@@ -475,6 +479,17 @@ def _run_map(args: argparse.Namespace) -> int:
     if args.format == "pdf" and args.no_save and not args.output:
         print(
             "Configuration error: --format pdf cannot be used with --no-save without -o/--output",
+            file=sys.stderr,
+        )
+        return 2
+    if (
+        args.layout == "all"
+        and args.format in _MAP_COMPILED_FORMATS
+        and args.no_save
+        and not args.output
+    ):
+        print(
+            f"Configuration error: --layout all with --format {args.format} cannot be used with --no-save without -o/--output",
             file=sys.stderr,
         )
         return 2
@@ -526,6 +541,8 @@ def _run_map(args: argparse.Namespace) -> int:
             no_save=args.no_save,
         )
         for fmt in _MAP_TEXT_FORMATS:
+            if args.layout == "all" and fmt == "dot":
+                continue
             path = paths.get(fmt)
             if path is None:
                 continue
@@ -544,24 +561,51 @@ def _run_map(args: argparse.Namespace) -> int:
                 return 1
         dot_path = paths.get("dot")
         if dot_path is not None:
-            for compiled_fmt in _MAP_COMPILED_FORMATS:
-                out_path = paths.get(compiled_fmt)
-                if out_path is None:
-                    continue
-                try:
-                    compile_dot_file(dot_path, out_path, compiled_fmt)
-                except GraphvizError as exc:
-                    print(f"Graphviz error: {exc}", file=sys.stderr)
-                    return 1
-                except OSError as exc:
-                    print(f"Output write error: {exc}", file=sys.stderr)
-                    return 1
-                print(f"Saved output to {out_path}", file=sys.stderr)
+            if args.layout == "all":
+                for layout in SUPPORTED_DOT_LAYOUTS:
+                    layout_dot_path = _with_layout_suffix(dot_path, layout)
+                    try:
+                        _write_output_file(
+                            layout_dot_path,
+                            format_topology_dot(topo, layout=layout),
+                        )
+                    except OSError as exc:
+                        print(f"Output write error: {exc}", file=sys.stderr)
+                        return 1
+                    for compiled_fmt in _MAP_COMPILED_FORMATS:
+                        out_path = paths.get(compiled_fmt)
+                        if out_path is None:
+                            continue
+                        layout_out_path = _with_layout_suffix(out_path, layout)
+                        try:
+                            compile_dot_file(
+                                layout_dot_path, layout_out_path, compiled_fmt
+                            )
+                        except GraphvizError as exc:
+                            print(f"Graphviz error: {exc}", file=sys.stderr)
+                            return 1
+                        except OSError as exc:
+                            print(f"Output write error: {exc}", file=sys.stderr)
+                            return 1
+                        print(f"Saved output to {layout_out_path}", file=sys.stderr)
+            else:
+                for compiled_fmt in _MAP_COMPILED_FORMATS:
+                    out_path = paths.get(compiled_fmt)
+                    if out_path is None:
+                        continue
+                    try:
+                        compile_dot_file(dot_path, out_path, compiled_fmt)
+                    except GraphvizError as exc:
+                        print(f"Graphviz error: {exc}", file=sys.stderr)
+                        return 1
+                    except OSError as exc:
+                        print(f"Output write error: {exc}", file=sys.stderr)
+                        return 1
+                    print(f"Saved output to {out_path}", file=sys.stderr)
         stdout_payload = format_topology_table(
             topo, show_community=args.show_community
         )
     elif args.format in _MAP_COMPILED_FORMATS:
-        dot_source = format_topology_dot(topo, layout=args.layout)
         target_path = resolve_output_path(
             args.output,
             data_dir=data_dir,
@@ -571,22 +615,64 @@ def _run_map(args: argparse.Namespace) -> int:
             suffix="topology",
             extensions=_MAP_EXTENSIONS,
         )
-        try:
-            rendered_bytes = compile_dot_bytes(dot_source, args.format)
-        except GraphvizError as exc:
-            print(f"Graphviz error: {exc}", file=sys.stderr)
-            return 1
-        if target_path is not None:
+        if args.layout == "all":
+            assert target_path is not None
+            for layout in SUPPORTED_DOT_LAYOUTS:
+                dot_source = format_topology_dot(topo, layout=layout)
+                try:
+                    rendered_bytes = compile_dot_bytes(dot_source, args.format)
+                except GraphvizError as exc:
+                    print(f"Graphviz error: {exc}", file=sys.stderr)
+                    return 1
+                try:
+                    _write_output_bytes(
+                        _with_layout_suffix(target_path, layout), rendered_bytes
+                    )
+                except OSError as exc:
+                    print(f"Output write error: {exc}", file=sys.stderr)
+                    return 1
+            stdout_payload = None
+        else:
+            dot_source = format_topology_dot(topo, layout=args.layout)
             try:
-                _write_output_bytes(target_path, rendered_bytes)
-            except OSError as exc:
-                print(f"Output write error: {exc}", file=sys.stderr)
+                rendered_bytes = compile_dot_bytes(dot_source, args.format)
+            except GraphvizError as exc:
+                print(f"Graphviz error: {exc}", file=sys.stderr)
                 return 1
-        stdout_payload = (
-            rendered_bytes.decode("utf-8")
-            if args.format == "svg" and target_path is None
-            else None
+            if target_path is not None:
+                try:
+                    _write_output_bytes(target_path, rendered_bytes)
+                except OSError as exc:
+                    print(f"Output write error: {exc}", file=sys.stderr)
+                    return 1
+            stdout_payload = (
+                rendered_bytes.decode("utf-8")
+                if args.format == "svg" and target_path is None
+                else None
+            )
+    elif args.format == "dot" and args.layout == "all":
+        target_path = resolve_output_path(
+            args.output,
+            data_dir=data_dir,
+            host=config.host,
+            fmt=args.format,
+            no_save=args.no_save,
+            suffix="topology",
+            extensions=_MAP_EXTENSIONS,
         )
+        blocks: list[str] = []
+        for layout in SUPPORTED_DOT_LAYOUTS:
+            dot_text = format_topology_dot(topo, layout=layout)
+            blocks.append(f"// layout: {layout}\n{dot_text}")
+            if target_path is not None:
+                try:
+                    _write_output_file(
+                        _with_layout_suffix(target_path, layout), dot_text
+                    )
+                except OSError as exc:
+                    print(f"Output write error: {exc}", file=sys.stderr)
+                    return 1
+        stdout_payload = "\n".join(blocks)
     else:
         rendered_text = _render_map_format(
             topo,

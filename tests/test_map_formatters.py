@@ -418,6 +418,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     parsed = json.loads(json_block)
     assert parsed["seed"]["device_id"] == 'Router "Core"'
     assert len(parsed["devices"]) == 3
+    assert "const identityHits = [];" in rendered
 
 
 def test_show_community_in_table_and_json() -> None:

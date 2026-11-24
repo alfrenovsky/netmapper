@@ -1002,40 +1002,59 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     inspectorEl.classList.remove("hidden");
   });
 
-  // Search
+  // Search (Pass 1: device/node identity; Pass 2: learned port MACs/IPs if Pass 1 had no hits)
   searchInput.addEventListener("input", () => {
     searchQuery = searchInput.value.trim().toLowerCase();
     searchHits.clear();
     autoExpandedForSearch.clear();
     if (searchQuery) {
+      const identityHits = [];
       for (const [id, node] of nodesById.entries()) {
         let matched = node.lines.some((l) => l.toLowerCase().includes(searchQuery));
         if (!matched && node.kind === "device") {
           const d = node.raw;
-          if ((d.sys_descr || "").toLowerCase().includes(searchQuery) || (d.chassis_mac || "").toLowerCase().includes(searchQuery)) {
+          if (
+            (d.mgmt_ip || "").toLowerCase().includes(searchQuery) ||
+            (d.all_ips || []).some((ip) => ip.toLowerCase().includes(searchQuery)) ||
+            (d.sys_descr || "").toLowerCase().includes(searchQuery) ||
+            (d.chassis_mac || "").toLowerCase().includes(searchQuery) ||
+            (d.ports || []).some(
+              (p) =>
+                (p.name || "").toLowerCase().includes(searchQuery) ||
+                (p.alias || "").toLowerCase().includes(searchQuery)
+            )
+          ) {
             matched = true;
-          } else {
-            outer: for (const p of d.ports || []) {
-              if ((p.name || "").toLowerCase().includes(searchQuery) || (p.alias || "").toLowerCase().includes(searchQuery)) {
-                matched = true;
-                break;
-              }
-              for (const e of p.entries || []) {
-                if (e.mac.toLowerCase().includes(searchQuery) || (e.ips || []).some((ip) => ip.toLowerCase().includes(searchQuery))) {
-                  matched = true;
-                  break outer;
-                }
+          }
+        }
+        if (matched) identityHits.push(id);
+      }
+
+      const matchedIds = identityHits.slice();
+      if (matchedIds.length === 0) {
+        for (const [id, node] of nodesById.entries()) {
+          if (node.kind !== "device") continue;
+          const d = node.raw;
+          outer: for (const p of d.ports || []) {
+            for (const e of p.entries || []) {
+              if (
+                e.mac.toLowerCase().includes(searchQuery) ||
+                (e.ips || []).some((ip) => ip.toLowerCase().includes(searchQuery))
+              ) {
+                matchedIds.push(id);
+                break outer;
               }
             }
           }
         }
-        if (matched) {
-          searchHits.add(id);
-          let cur = node;
-          while (cur && cur.parent) {
-            autoExpandedForSearch.add(cur.parent);
-            cur = nodesById.get(cur.parent);
-          }
+      }
+
+      for (const id of matchedIds) {
+        searchHits.add(id);
+        let cur = nodesById.get(id);
+        while (cur && cur.parent) {
+          autoExpandedForSearch.add(cur.parent);
+          cur = nodesById.get(cur.parent);
         }
       }
       searchCountEl.textContent = searchHits.size + " match(es)";

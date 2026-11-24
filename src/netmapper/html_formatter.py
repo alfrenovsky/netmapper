@@ -616,6 +616,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const maxChars = Math.max(...node.lines.map((l) => l.length), 10);
     const w = Math.min(270, Math.max(115, maxChars * 6.7 + 24));
     const h = Math.max(40, node.lines.length * 13.5 + 14);
+    if (node.role === "ap") {
+      const d = Math.max(w, h);
+      return { w: d, h: d };
+    }
     return { w, h };
   }
 
@@ -635,8 +639,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const n = nodesById.get(id);
         const visChildren = isCollapsedEffective(id) ? [] : n.children.filter((c) => visible.has(c));
         if (visChildren.length === 0) {
-          const y = nextY * ROW_GAP;
-          nextY += 1;
+          const slots = Math.max(1, (nodeSize(n).h + 18) / ROW_GAP);
+          const y = (nextY + (slots - 1) / 2) * ROW_GAP;
+          nextY += slots;
           pos.set(id, { x: depth * COL_GAP, y });
           return y;
         }
@@ -738,16 +743,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       g.setAttribute("class", cls);
       g.setAttribute("transform", "translate(" + p.x + "," + p.y + ")");
 
-      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-      rect.setAttribute("x", -w / 2);
-      rect.setAttribute("y", -h / 2);
-      rect.setAttribute("width", w);
-      rect.setAttribute("height", h);
-      rect.setAttribute("fill", fill);
-      rect.setAttribute("stroke", stroke);
-      rect.setAttribute("class", "node-box");
-      if (node.kind === "unmanaged") rect.setAttribute("stroke-dasharray", "5 3");
-      g.appendChild(rect);
+      if (node.role === "ap") {
+        const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        circle.setAttribute("cx", 0);
+        circle.setAttribute("cy", 0);
+        circle.setAttribute("r", w / 2);
+        circle.setAttribute("fill", fill);
+        circle.setAttribute("stroke", stroke);
+        circle.setAttribute("class", "node-box");
+        g.appendChild(circle);
+      } else {
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", -w / 2);
+        rect.setAttribute("y", -h / 2);
+        rect.setAttribute("width", w);
+        rect.setAttribute("height", h);
+        rect.setAttribute("fill", fill);
+        rect.setAttribute("stroke", stroke);
+        rect.setAttribute("class", "node-box");
+        if (node.kind === "unmanaged") rect.setAttribute("stroke-dasharray", "5 3");
+        g.appendChild(rect);
+      }
 
       const startY = -((node.lines.length - 1) * 13.5) / 2 + 3.5;
       node.lines.forEach((line, idx) => {

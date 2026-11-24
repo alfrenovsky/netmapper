@@ -168,7 +168,7 @@ def test_format_topology_mermaid_and_dot() -> None:
     assert mmd.startswith("flowchart LR\n")
     assert 'n0(["Router \'Core\'<br/>10.0.0.1<br/>(1 MACs)"])' in mmd
     assert 'n1["SW-1<br/>10.0.0.2<br/>(2 MACs)"]' in mmd
-    assert 'n2{{"AP-1<br/>10.0.0.3<br/>(0 MACs)"}}' in mmd
+    assert 'n2(("AP-1<br/>10.0.0.3<br/>(0 MACs)"))' in mmd
     assert 'u0[["unmanaged-1<br/>(3 ports)"]]' in mmd
     assert 'n0 ---|"ether9 <-> SFP1"| n1' in mmd
     assert "classDef router" in mmd
@@ -178,7 +178,7 @@ def test_format_topology_mermaid_and_dot() -> None:
     assert "rankdir=LR;" in dot
     assert "layout=" not in dot
     assert 'n0 [label="Router \\"Core\\"\\n10.0.0.1\\n(1 MACs)", shape="octagon"' in dot
-    assert 'n2 [label="AP-1\\n10.0.0.3\\n(0 MACs)", shape="hexagon"' in dot
+    assert 'n2 [label="AP-1\\n10.0.0.3\\n(0 MACs)", shape="circle"' in dot
     assert 'u0 [label="unmanaged-1\\n3 ports", shape="ellipse", style="filled,dashed"' in dot
     assert 'n0 -- n1 [label="ether9 <-> SFP1"];' in dot
     assert dot.rstrip().endswith("}")
@@ -418,6 +418,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     parsed = json.loads(json_block)
     assert parsed["seed"]["device_id"] == 'Router "Core"'
     assert len(parsed["devices"]) == 3
+    assert 'createElementNS("http://www.w3.org/2000/svg", "circle")' in rendered
 
 
 def test_show_community_in_table_and_json() -> None:

@@ -1084,7 +1084,7 @@ def crawl_topology(
     extra_seeds: Sequence[str] = (),
     target_macs: Sequence[tuple[str, str | None]] = (),
     max_depth: int | None = None,
-    max_devices: int = 100,
+    max_devices: int | None = None,
     workers: int = 4,
     probe_arp: bool = False,
     probe_arp_vendors: Sequence[str] = (),
@@ -1263,10 +1263,13 @@ def crawl_topology(
     while (
         frontier
         and (max_depth is None or depth <= max_depth)
-        and len(crawled) < max_devices
+        and (max_devices is None or len(crawled) < max_devices)
     ):
-        remaining_slots = max_devices - len(crawled)
-        batch = frontier[:remaining_slots]
+        batch = (
+            frontier
+            if max_devices is None
+            else frontier[: max_devices - len(crawled)]
+        )
         next_frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = []
         timed_out_batch: list[
             tuple[str, str | None, str | None, NeighborEntry | None, SnmpError]
@@ -1433,7 +1436,7 @@ def crawl_topology(
             and not arp_swept
             and should_probe_arp
             and (max_depth is None or depth <= max_depth)
-            and len(crawled) < max_devices
+            and (max_devices is None or len(crawled) < max_devices)
         ):
             arp_swept = True
             arp_candidates: list[tuple[str, str, str, str]] = []
@@ -1493,8 +1496,12 @@ def crawl_topology(
                         if working_cfg is not None:
                             responders.append((ip, working_cfg))
 
-            if responders and len(crawled) < max_devices:
-                slots = max_devices - len(crawled)
+            if responders and (max_devices is None or len(crawled) < max_devices):
+                selected_responders = (
+                    responders
+                    if max_devices is None
+                    else responders[: max_devices - len(crawled)]
+                )
                 with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
                     poll_futures = {
                         pool.submit(
@@ -1506,7 +1513,7 @@ def crawl_topology(
                             is_seed=False,
                             include_self=include_self,
                         ): ip
-                        for ip, working_cfg in responders[:slots]
+                        for ip, working_cfg in selected_responders
                     }
                     for fut in as_completed(poll_futures):
                         try:

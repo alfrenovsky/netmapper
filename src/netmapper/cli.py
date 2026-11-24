@@ -232,8 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
     map_group.add_argument(
         "--max-devices",
         type=int,
-        default=100,
-        help="Maximum SNMP devices to crawl (default: 100)",
+        default=None,
+        help="Maximum SNMP devices to crawl (default: unlimited)",
     )
     map_group.add_argument(
         "--workers",
@@ -470,7 +470,7 @@ def _run_map(args: argparse.Namespace) -> int:
     if args.max_depth is not None and args.max_depth < 0:
         print("Configuration error: --max-depth must be >= 0", file=sys.stderr)
         return 2
-    if args.max_devices < 1:
+    if args.max_devices is not None and args.max_devices < 1:
         print("Configuration error: --max-devices must be >= 1", file=sys.stderr)
         return 2
     if args.workers < 1:

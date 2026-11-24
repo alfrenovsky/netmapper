@@ -42,7 +42,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 
 2. **Build and run via the launcher script**:
    ```bash
-   ./netmapper.sh macs
+   ./netmapper.sh map
    ```
    *(The launcher builds `netmapper:local` automatically on first run if the image does not exist yet.)*
 
@@ -105,43 +105,11 @@ NETMAPPER_SNMP_V3_CONTEXT=
 
 ## Usage
 
-By default, `netmapper macs` dumps the output directly inside `/app/data` (host `./data/netmapper/<host>_macs.{txt,json,csv}`) with files owned by your host user, while also printing to stdout. Pass `-o <filename>` to choose a filename inside `/app/data` (suppressing stdout), or `--no-save` to print to stdout only.
+By default, `netmapper map` dumps the output directly inside `/app/data` (host `./data/netmapper/<host>_topology.*`) with files owned by your host user, while also printing to stdout. Pass `-o <filename>` to choose a filename inside `/app/data` (suppressing stdout), or `--no-save` to print to stdout only.
 
 ### Using `./netmapper.sh`
 
 ```bash
-# Discover MAC addresses per port (prints table and dumps data/netmapper/<host>_macs.txt)
-./netmapper.sh macs
-
-# Compact one-row-per-port summary with MAC counts
-./netmapper.sh macs --summary
-
-# Print MIB probe diagnostics to stderr (credentials redacted)
-./netmapper.sh macs --debug
-
-# Filter ports by substring or glob pattern (matches name, descr, or alias)
-./netmapper.sh macs --port-filter "ether*"
-
-# Include empty ports and the device's own local/self MACs
-./netmapper.sh macs --include-empty-ports --include-self
-
-# Select discovery source mode (auto | bridge | arp | all) or walk mode
-./netmapper.sh macs --source auto
-./netmapper.sh macs --source arp --walk-mode next
-
-# Override connection parameters on the fly
-./netmapper.sh macs --host router.example.com --snmp-version 2c --community public
-
-# Dump JSON or CSV directly inside /app/data (host ./data/netmapper/<host>_macs.{json,csv})
-./netmapper.sh macs --format json
-./netmapper.sh macs --format csv
-
-# Dump to a custom filename inside /app/data (host ./data/netmapper/macs.json)
-./netmapper.sh macs --format json -o macs.json
-
-# Print to stdout without writing a file into /app/data
-./netmapper.sh macs --no-save
-
 # Crawl neighbors and build a multi-switch topology map (table + ASCII tree)
 ./netmapper.sh map
 
@@ -193,9 +161,6 @@ By default, `netmapper macs` dumps the output directly inside `/app/data` (host 
 
 ```bash
 docker compose build
-docker compose run --rm netmapper macs
-docker compose run --rm netmapper macs --format json
-docker compose run --rm netmapper macs --format json -o macs.json
 docker compose run --rm netmapper map --format all --save-per-device
 docker compose run --rm --entrypoint pytest netmapper -o cache_dir=/tmp/pytest_cache -v
 ```

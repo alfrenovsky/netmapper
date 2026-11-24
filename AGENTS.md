@@ -30,8 +30,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Link Inference & Vendor/MAC Pinning**: Infers physical point-to-point links via LLDP/CDP and FDB direct-hop analysis (`_is_strictly_between` removes transitive shortcuts when an inline switch sits between two endpoints), detects 3+ port shared unmanaged switch segments, attributes unreachable neighbors to the most-specific downstream switch port, resolves vendor/model via `src/netmapper/vendors.py` (SNMP `sysObjectID` PEN, `sysDescr` model parsing, offline `ieee-data` OUI tables), and places repeatable `--mac MAC[=LABEL]` endpoints onto their most-specific leaf access port or unmanaged segment (`locate_pinned_macs`).
 
 ### Output Formatters & CLI (`src/netmapper/formatters.py`, `src/netmapper/map_formatters.py`, `src/netmapper/cli.py`)
-- Entrypoint `netmapper macs` supports `--format {table,json,csv}`, `--summary`, `--port-filter`, `--include-empty-ports`, `--include-self`, `--data-dir`, `--no-save`, `-o/--output` (relative names resolve inside `/app/data`), and `--debug`. By default it dumps `<host>_macs.{txt,json,csv}` directly inside `/app/data` (`./data/netmapper`).
-- Entrypoint `netmapper map` supports `--format {table,json,mermaid,dot,html,svg,pdf,all}`, `--layout {dot,twopi,circo,sfdp}` (default `dot` hierarchical `rankdir=LR`), repeatable `--mac MAC[=LABEL]`, `--max-depth` (default unlimited), `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--probe-arp-vendor`, `--switches-only`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,html,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json`) inside `/app/data`.
+- Entrypoint `netmapper map` supports `--format {table,json,mermaid,dot,html,svg,pdf,all}`, `--layout {dot,twopi,circo,sfdp}` (default `dot` hierarchical `rankdir=LR`), repeatable `--mac MAC[=LABEL]`, `--max-depth` (default unlimited), `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--probe-arp-vendor`, `--switches-only`, `--show-community`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,html,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json` via `formatters.format_json`) inside `/app/data`.
+- Entrypoint `netmapper set-community` bulk-updates SNMPv2c communities on MikroTik RouterOS (SSH) and SwOS (HTTP Digest) devices discovered in `topology.json`.
 
 ---
 
@@ -60,11 +60,11 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │       ├── discovery.py       # Auto-detect port-to-MAC discovery and ARP correlation
 │       ├── topology.py        # Multi-device SNMP crawler, FDB link-inference & MAC pinning
 │       ├── vendors.py         # Offline IEEE OUI vendor lookup & SNMP model extractor
-│       ├── formatters.py      # Single-device table, summary, JSON, and CSV formatters
+│       ├── formatters.py      # Per-device JSON formatter (used by --save-per-device)
 │       ├── html_formatter.py  # Self-contained offline collapsible dynamic HTML topology map
 │       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, DOT & SVG/PDF compiler
 │       ├── mikrotik.py        # Bulk MikroTik RouterOS (SSH) & SwOS (HTTP) community updater
-│       └── cli.py             # argparse CLI (`netmapper macs`, `netmapper map`, `netmapper set-community`)
+│       └── cli.py             # argparse CLI (`netmapper map`, `netmapper set-community`)
 ├── tests/                     # pytest unit test suite (executed inside the container)
 │   ├── __init__.py
 │   ├── test_config.py
@@ -108,27 +108,14 @@ cp project.env.sample project.env
 ./netmapper.sh --build
 docker compose build
 
-# 3. Discover MAC addresses per port (prints and dumps directly into /app/data -> ./data/netmapper/)
-./netmapper.sh macs
-./netmapper.sh macs --summary
-./netmapper.sh macs --source auto --debug
-docker compose run --rm netmapper macs
-
-# 4. Crawl connected switches and build the full topology map inside /app/data
+# 3. Crawl connected switches and build the full topology map inside /app/data
 ./netmapper.sh map
-./netmapper.sh map --format all --save-per-device --debug
+./netmapper.sh map --format all --save-per-device --show-community --debug
 ./netmapper.sh map --format all --mac 00:80:91:00:00:01=Toshiba-Printer
 ./netmapper.sh map --switches-only --probe-arp
 docker compose run --rm netmapper map --format all
 
-# 5. Dump single-device JSON or CSV directly inside /app/data (host ./data/netmapper/)
-./netmapper.sh macs --format json
-./netmapper.sh macs --format csv
-./netmapper.sh macs --format json -o macs.json
-./netmapper.sh macs --no-save
-docker compose run --rm netmapper macs --format json
-
-# 6. Run test suite inside the container
+# 4. Run test suite inside the container
 ./netmapper.sh --test
 docker compose run --rm --entrypoint pytest netmapper -o cache_dir=/tmp/pytest_cache -v
 ```

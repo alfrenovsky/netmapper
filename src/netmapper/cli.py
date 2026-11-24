@@ -13,8 +13,7 @@ from typing import Literal
 
 from netmapper import __version__
 from netmapper.config import ConfigError, SnmpConfig, load_snmp_config
-from netmapper.discovery import SUPPORTED_DISCOVERY_SOURCES, discover_port_macs
-from netmapper.formatters import format_csv, format_json, format_table
+from netmapper.formatters import format_json
 from netmapper.map_formatters import (
     DEFAULT_DOT_LAYOUT,
     SUPPORTED_DOT_LAYOUTS,
@@ -33,11 +32,10 @@ from netmapper.mikrotik import (
     load_targets_from_topology_json,
     update_mikrotik_communities,
 )
-from netmapper.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
+from netmapper.snmp import SnmpError
 from netmapper.topology import crawl_topology, parse_mac_spec
 
 DEFAULT_DATA_DIR = "/app/data"
-_MACS_EXTENSIONS = {"table": "txt", "json": "json", "csv": "csv"}
 _MAP_TEXT_FORMATS = ("table", "json", "mermaid", "dot", "html")
 _MAP_COMPILED_FORMATS: tuple[Literal["svg", "pdf"], ...] = ("svg", "pdf")
 _MAP_EXTENSIONS = {
@@ -206,46 +204,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
-    macs = subparsers.add_parser(
-        "macs",
-        help="Discover MAC addresses per port on a router or switch via SNMP",
-    )
-    _add_snmp_args(macs)
-
-    disc_group = macs.add_argument_group("Discovery and output options")
-    disc_group.add_argument(
-        "--source",
-        choices=sorted(SUPPORTED_DISCOVERY_SOURCES),
-        default="auto",
-        help="Discovery source correlation mode (default: auto)",
-    )
-    disc_group.add_argument(
-        "--format",
-        choices=["table", "json", "csv"],
-        default="table",
-        help="Output format (default: table)",
-    )
-    disc_group.add_argument(
-        "--summary",
-        action="store_true",
-        help="Show one compact summary row per port with MAC count (table format)",
-    )
-    disc_group.add_argument(
-        "--port-filter",
-        help="Filter ports by substring or glob pattern against name, descr, or alias",
-    )
-    disc_group.add_argument(
-        "--include-empty-ports",
-        action="store_true",
-        help="Include ports with zero observed MAC addresses",
-    )
-    disc_group.add_argument(
-        "--include-self",
-        action="store_true",
-        help="Include the device's own local/self MAC addresses",
-    )
-    _add_storage_and_debug_args(disc_group)
-
     map_cmd = subparsers.add_parser(
         "map",
         help="Crawl neighbors and build a multi-switch network topology map",
@@ -469,99 +427,6 @@ def _write_output_bytes(path: Path, content: bytes) -> None:
 
 def _write_output_file(path: Path, content: str) -> None:
     _write_output_bytes(path, content.encode("utf-8"))
-
-
-def _discover_with_fallback(
-    config: SnmpConfig,
-    *,
-    source: str,
-    include_empty_ports: bool,
-    include_self: bool,
-    port_filter: str | None,
-    debug: bool,
-):
-    candidates = [config]
-    if config.version == "2c" and config.fallback_communities:
-        candidates.extend(
-            config.with_overrides(community=comm) for comm in config.fallback_communities
-        )
-
-    last_exc: SnmpError | None = None
-    for idx, candidate in enumerate(candidates):
-        if idx > 0 and debug:
-            print(
-                f"[debug] primary SNMPv2c community failed; trying fallback community #{idx}",
-                file=sys.stderr,
-            )
-        client = NetSnmpClient(candidate, debug=debug)
-        try:
-            return discover_port_macs(
-                client,
-                source=source,
-                include_empty_ports=include_empty_ports,
-                include_self=include_self,
-                port_filter=port_filter,
-                debug=debug,
-            )
-        except (SnmpTimeoutError, SnmpAuthError) as exc:
-            last_exc = exc
-            continue
-    assert last_exc is not None
-    raise last_exc
-
-
-def _run_macs(args: argparse.Namespace) -> int:
-    try:
-        config = _load_config_from_args(args)
-    except ConfigError as exc:
-        print(f"Configuration error: {exc}", file=sys.stderr)
-        return 2
-
-    if args.debug:
-        print(f"[debug] config: {config!r}", file=sys.stderr)
-    else:
-        print(f"Scanning {config.host}...", file=sys.stderr, flush=True)
-
-    try:
-        result = _discover_with_fallback(
-            config,
-            source=args.source,
-            include_empty_ports=args.include_empty_ports,
-            include_self=args.include_self,
-            port_filter=args.port_filter,
-            debug=args.debug,
-        )
-    except SnmpError as exc:
-        print(f"SNMP error: {exc}", file=sys.stderr)
-        return 1
-
-    if args.format == "json":
-        rendered = format_json(result)
-    elif args.format == "csv":
-        rendered = format_csv(result)
-    else:
-        rendered = format_table(result, summary=args.summary)
-
-    target_path = resolve_output_path(
-        args.output,
-        data_dir=_resolve_data_dir(args),
-        host=config.host,
-        fmt=args.format,
-        no_save=args.no_save,
-        suffix="macs",
-        extensions=_MACS_EXTENSIONS,
-    )
-    if target_path is not None:
-        try:
-            _write_output_file(target_path, rendered)
-        except OSError as exc:
-            print(f"Output write error: {exc}", file=sys.stderr)
-            return 1
-
-    if not args.output:
-        sys.stdout.write(rendered)
-
-    return 0
 
 
 def _render_map_format(
@@ -832,8 +697,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "macs":
-        return _run_macs(args)
     if args.command == "map":
         return _run_map(args)
     if args.command == "set-community":

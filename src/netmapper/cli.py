@@ -333,8 +333,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     set_comm.add_argument(
         "--old-community",
-        default="public",
-        help="Existing community name to replace (default: public)",
+        default="",
+        help="Only replace/remove this specific existing community (default: unset, updates any mismatching community)",
     )
     set_comm.add_argument(
         "--new-community",

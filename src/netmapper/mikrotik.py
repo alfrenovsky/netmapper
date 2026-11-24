@@ -389,7 +389,8 @@ def _update_routeros_device(
             else:
                 cmds.append(f"/snmp community add name={_ros_quote(new_community)}")
                 descs.append(
-                    f"add '{new_community}' ('{old_community}' not present)"
+                    f"add '{new_community}'"
+                    + (f" ('{old_community}' not present)" if old_community else "")
                 )
 
             if not cmds:
@@ -436,7 +437,7 @@ def update_mikrotik_communities(
     targets: Sequence[MikroTikTarget],
     credentials: Sequence[AdminCredential],
     *,
-    old_community: str = "public",
+    old_community: str = "",
     new_community: str,
     apply: bool = False,
     verify: bool = True,

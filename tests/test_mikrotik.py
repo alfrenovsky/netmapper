@@ -316,7 +316,6 @@ def test_unreachable_mikrotiks_enable_snmp_and_env_default_community(
     results = update_mikrotik_communities(
         unreach,
         [AdminCredential("admin", "secret")],
-        old_community="public",
         new_community="newcomm",
         apply=True,
         verify=False,
@@ -327,6 +326,24 @@ def test_unreachable_mikrotiks_enable_snmp_and_env_default_community(
     assert swos_posts == ["{en:0x01,com:'6e6577636f6d6d',ci:''}"]
     assert "/snmp set enabled=yes" in ssh_cmds
     assert '/snmp community add name="newcomm"' in ssh_cmds
+
+    # Unconditional SwOS update even when current com is an arbitrary other string
+    class OtherComSession:
+        def get(self, url: str, auth=None, timeout=None):  # type: ignore[no-untyped-def]
+            return FakeResp(200, "{en:0x01,com:'6f74686572',ci:''}")  # 'other'
+
+        def post(self, url: str, data=None, auth=None, timeout=None):  # type: ignore[no-untyped-def]
+            return FakeResp(200, "")
+
+    uncond = update_mikrotik_communities(
+        [MikroTikTarget("SW-OTHER", "10.65.0.99", "swos")],
+        [AdminCredential("admin", "secret")],
+        new_community="newcomm",
+        apply=True,
+        verify=False,
+        session_factory=OtherComSession,
+    )
+    assert uncond[0].status == "updated"
 
     # CLI defaults --new-community from NETMAPPER_SNMP_COMMUNITY
     monkeypatch.setenv("NETMAPPER_SNMP_COMMUNITY", "newcomm")

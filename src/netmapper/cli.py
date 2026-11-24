@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import re
 import sys
@@ -25,6 +26,12 @@ from netmapper.map_formatters import (
     format_topology_json,
     format_topology_mermaid,
     format_topology_table,
+)
+from netmapper.mikrotik import (
+    AdminCredential,
+    format_community_update_report,
+    load_targets_from_topology_json,
+    update_mikrotik_communities,
 )
 from netmapper.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
 from netmapper.topology import crawl_topology, parse_mac_spec
@@ -325,6 +332,103 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also save individual per-device MAC JSON files under data-dir/devices/",
     )
     _add_storage_and_debug_args(map_group)
+
+    set_comm = subparsers.add_parser(
+        "set-community",
+        help="Bulk-update SNMPv2c community on MikroTik RouterOS (SSH) and SwOS (HTTP) devices",
+    )
+    set_comm.add_argument(
+        "--topology-json",
+        help="Path to topology JSON from 'netmapper map --format json' (defaults to <data-dir>/<NETMAPPER_HOST>_topology.json)",
+    )
+    set_comm.add_argument(
+        "--host",
+        action="append",
+        dest="hosts",
+        default=[],
+        help="Filter to specific device IP or device_id (repeatable)",
+    )
+    set_comm.add_argument(
+        "--os",
+        choices=["routeros", "swos"],
+        dest="os_filter",
+        help="Only target RouterOS or SwOS devices",
+    )
+    set_comm.add_argument(
+        "--from-community",
+        help="Only target devices whose recorded snmp_community in topology JSON matches this value",
+    )
+    set_comm.add_argument(
+        "--old-community",
+        default="public",
+        help="Existing community name to replace (default: public)",
+    )
+    set_comm.add_argument(
+        "--new-community",
+        required=True,
+        help="New SNMPv2c community name to set (e.g. newcomm)",
+    )
+    set_comm.add_argument(
+        "--username",
+        default=None,
+        help="MikroTik admin username (default: NETMAPPER_ADMIN_USER or 'admin')",
+    )
+    set_comm.add_argument(
+        "--password",
+        default=None,
+        help="MikroTik admin password (default: NETMAPPER_ADMIN_PASSWORD or interactive prompt)",
+    )
+    set_comm.add_argument(
+        "--fallback-password",
+        action="append",
+        dest="fallback_passwords",
+        default=[],
+        help="Fallback admin password to try if primary fails (repeatable)",
+    )
+    set_comm.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Concurrent device workers (default: 4)",
+    )
+    set_comm.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Process at most N matching devices (useful for canary testing)",
+    )
+    set_comm.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="Per-device SSH/HTTP timeout in seconds (default: 5.0)",
+    )
+    set_comm.add_argument(
+        "--ssh-port",
+        type=int,
+        default=22,
+        help="SSH port for RouterOS devices (default: 22)",
+    )
+    set_comm.add_argument(
+        "--snmp-port",
+        type=int,
+        default=161,
+        help="SNMP port for post-update verification (default: 161)",
+    )
+    set_comm.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply changes to devices (without --apply, runs in dry-run mode)",
+    )
+    set_comm.add_argument(
+        "--skip-verify",
+        action="store_true",
+        help="Skip post-update SNMPv2c verification probe",
+    )
+    set_comm.add_argument(
+        "--data-dir",
+        help="Data directory inside container (default: NETMAPPER_DATA_DIR or /app/data)",
+    )
 
     return parser
 
@@ -649,6 +753,81 @@ def _run_map(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_set_community(args: argparse.Namespace) -> int:
+    if args.workers < 1:
+        print("Configuration error: --workers must be >= 1", file=sys.stderr)
+        return 2
+    if args.limit is not None and args.limit < 1:
+        print("Configuration error: --limit must be >= 1", file=sys.stderr)
+        return 2
+
+    data_dir = _resolve_data_dir(args)
+    if args.topology_json:
+        topo_path = Path(args.topology_json)
+        if not topo_path.is_absolute():
+            topo_path = data_dir / topo_path
+    else:
+        default_host = (os.environ.get("NETMAPPER_HOST") or "").strip()
+        if not default_host:
+            print(
+                "Configuration error: --topology-json is required when NETMAPPER_HOST is unset",
+                file=sys.stderr,
+            )
+            return 2
+        topo_path = (
+            data_dir / f"{_sanitize_filename_component(default_host)}_topology.json"
+        )
+
+    if not topo_path.is_file():
+        print(f"Configuration error: topology JSON not found: {topo_path}", file=sys.stderr)
+        return 2
+
+    targets = load_targets_from_topology_json(
+        topo_path,
+        only_community=args.from_community,
+        hosts=args.hosts,
+        os_filter=args.os_filter,
+    )
+    if args.limit is not None:
+        targets = targets[: args.limit]
+    if not targets:
+        print("No matching MikroTik targets found.", file=sys.stderr)
+        return 0
+
+    username = args.username or os.environ.get("NETMAPPER_ADMIN_USER") or "admin"
+    password = args.password
+    if password is None:
+        password = os.environ.get("NETMAPPER_ADMIN_PASSWORD")
+    if password is None:
+        if not sys.stdin.isatty():
+            print(
+                "Configuration error: --password or NETMAPPER_ADMIN_PASSWORD is required in non-interactive mode",
+                file=sys.stderr,
+            )
+            return 2
+        password = getpass.getpass(f"Password for MikroTik user '{username}': ")
+
+    credentials = [AdminCredential(username=username, password=password)]
+    for fb_pass in args.fallback_passwords:
+        if fb_pass != password:
+            credentials.append(AdminCredential(username=username, password=fb_pass))
+
+    results = update_mikrotik_communities(
+        targets,
+        credentials,
+        old_community=args.old_community,
+        new_community=args.new_community,
+        apply=args.apply,
+        verify=not args.skip_verify,
+        workers=args.workers,
+        timeout=args.timeout,
+        ssh_port=args.ssh_port,
+        snmp_port=args.snmp_port,
+    )
+    sys.stdout.write(format_community_update_report(results, apply=args.apply))
+    return 1 if any(r.status == "failed" for r in results) else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
@@ -657,6 +836,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_macs(args)
     if args.command == "map":
         return _run_map(args)
+    if args.command == "set-community":
+        return _run_set_community(args)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

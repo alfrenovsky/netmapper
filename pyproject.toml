@@ -3,7 +3,10 @@ name = "netmapper"
 version = "0.1.0"
 description = "Containerized SNMP network topology and per-port MAC address discovery CLI"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "paramiko>=3.5",
+    "requests>=2.32",
+]
 
 [project.scripts]
 netmapper = "netmapper.cli:main"

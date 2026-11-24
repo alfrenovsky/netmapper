@@ -170,6 +170,25 @@ By default, `netmapper macs` dumps the output directly inside `/app/data` (host 
 ./netmapper.sh --test
 ```
 
+### Bulk MikroTik Community Update (`set-community`)
+
+1. Run a topology map with `--show-community` so `topology.json` records which community each device answered on:
+
+```bash
+./netmapper.sh map --format json --show-community
+```
+
+2. Preview (`--dry-run` by default) or apply the new community across MikroTik RouterOS (SSH) and SwOS (HTTP Digest) devices:
+
+```bash
+# Dry-run on devices currently using 'public'
+./netmapper.sh set-community --from-community public --old-community public --new-community newcomm
+
+# Canary test on 1 device, then apply to all
+./netmapper.sh set-community --from-community public --old-community public --new-community newcomm --limit 1 --apply
+./netmapper.sh set-community --from-community public --old-community public --new-community newcomm --apply
+```
+
 ### Direct `docker compose` Equivalents
 
 ```bash

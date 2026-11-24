@@ -63,7 +63,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │       ├── formatters.py      # Single-device table, summary, JSON, and CSV formatters
 │       ├── html_formatter.py  # Self-contained offline collapsible dynamic HTML topology map
 │       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, DOT & SVG/PDF compiler
-│       └── cli.py             # argparse CLI (`netmapper macs`, `netmapper map`)
+│       ├── mikrotik.py        # Bulk MikroTik RouterOS (SSH) & SwOS (HTTP) community updater
+│       └── cli.py             # argparse CLI (`netmapper macs`, `netmapper map`, `netmapper set-community`)
 ├── tests/                     # pytest unit test suite (executed inside the container)
 │   ├── __init__.py
 │   ├── test_config.py
@@ -73,7 +74,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │   ├── test_topology.py
 │   ├── test_vendors.py
 │   ├── test_formatters.py
-│   └── test_map_formatters.py
+│   ├── test_map_formatters.py
+│   └── test_mikrotik.py
 └── data/
     └── netmapper/               # Git-ignored host bind mount mapped to /app/data
 ```

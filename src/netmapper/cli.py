@@ -214,8 +214,8 @@ def build_parser() -> argparse.ArgumentParser:
     map_group.add_argument(
         "--format",
         choices=["table", "json", "mermaid", "dot", "html", "svg", "pdf", "all"],
-        default="table",
-        help="Output format (default: table; 'all' writes txt, json, mmd, dot, html, svg, and pdf)",
+        default="all",
+        help="Output format (default: all — writes txt, json, mmd, dot, html, svg, and pdf)",
     )
     map_group.add_argument(
         "--layout",

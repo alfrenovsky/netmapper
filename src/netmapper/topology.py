@@ -92,6 +92,7 @@ class CrawledDevice:
     depth: int
     vendor: str | None = None
     model: str | None = None
+    snmp_community: str | None = None
 
 
 @dataclass(frozen=True)
@@ -382,6 +383,7 @@ def _poll_single_device(
         depth=depth,
         vendor=vendor,
         model=model,
+        snmp_community=cfg.community if cfg.version == "2c" else None,
     )
 
 

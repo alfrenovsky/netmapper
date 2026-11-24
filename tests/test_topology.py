@@ -1129,6 +1129,10 @@ def test_crawl_fallback_community_recovers_neighbor_and_endpoint() -> None:
         client_factory=lambda c: CommunityCheckedFakeClient(c, devices_by_host),
     )
     assert [d.device_id for d in topo.devices] == ["CoreRouter", "Omada-SW"]
+    assert {d.device_id: d.snmp_community for d in topo.devices} == {
+        "CoreRouter": "public",
+        "Omada-SW": "alt-comm",
+    }
     assert topo.unreachable == ()
 
 

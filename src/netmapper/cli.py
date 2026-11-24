@@ -310,6 +310,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exclude wireless APs from the resulting topology map",
     )
     map_group.add_argument(
+        "--show-community",
+        action="store_true",
+        help="Include the matched SNMPv2c community per device in table and JSON outputs",
+    )
+    map_group.add_argument(
         "--include-self",
         action="store_true",
         help="Include each device's own local/self MAC addresses",
@@ -455,16 +460,22 @@ def _run_macs(args: argparse.Namespace) -> int:
     return 0
 
 
-def _render_map_format(topo, fmt: str, *, dot_layout: str = DEFAULT_DOT_LAYOUT) -> str:  # type: ignore[no-untyped-def]
+def _render_map_format(
+    topo,
+    fmt: str,
+    *,
+    dot_layout: str = DEFAULT_DOT_LAYOUT,
+    show_community: bool = False,
+) -> str:  # type: ignore[no-untyped-def]
     if fmt == "json":
-        return format_topology_json(topo)
+        return format_topology_json(topo, show_community=show_community)
     if fmt == "mermaid":
         return format_topology_mermaid(topo)
     if fmt == "dot":
         return format_topology_dot(topo, layout=dot_layout)
     if fmt == "html":
         return format_topology_html(topo)
-    return format_topology_table(topo)
+    return format_topology_table(topo, show_community=show_community)
 
 
 def _run_map(args: argparse.Namespace) -> int:
@@ -536,7 +547,12 @@ def _run_map(args: argparse.Namespace) -> int:
             try:
                 _write_output_file(
                     path,
-                    _render_map_format(topo, fmt, dot_layout=args.layout),
+                    _render_map_format(
+                        topo,
+                        fmt,
+                        dot_layout=args.layout,
+                        show_community=args.show_community,
+                    ),
                 )
             except OSError as exc:
                 print(f"Output write error: {exc}", file=sys.stderr)
@@ -556,7 +572,9 @@ def _run_map(args: argparse.Namespace) -> int:
                     print(f"Output write error: {exc}", file=sys.stderr)
                     return 1
                 print(f"Saved output to {out_path}", file=sys.stderr)
-        stdout_payload = format_topology_table(topo)
+        stdout_payload = format_topology_table(
+            topo, show_community=args.show_community
+        )
     elif args.format in _MAP_COMPILED_FORMATS:
         dot_source = format_topology_dot(topo, layout=args.layout)
         target_path = resolve_output_path(
@@ -585,7 +603,12 @@ def _run_map(args: argparse.Namespace) -> int:
             else None
         )
     else:
-        rendered_text = _render_map_format(topo, args.format, dot_layout=args.layout)
+        rendered_text = _render_map_format(
+            topo,
+            args.format,
+            dot_layout=args.layout,
+            show_community=args.show_community,
+        )
         target_path = resolve_output_path(
             args.output,
             data_dir=data_dir,

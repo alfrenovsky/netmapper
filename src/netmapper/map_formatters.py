@@ -244,7 +244,11 @@ def _render_ascii_tree(topo: TopologyMap) -> list[str]:
     return lines
 
 
-def format_topology_table(topo: TopologyMap) -> str:
+def format_topology_table(
+    topo: TopologyMap,
+    *,
+    show_community: bool = False,
+) -> str:
     """Render topology devices, links, ASCII tree, and unreachable neighbors."""
     total_unique_macs = len(
         {
@@ -266,6 +270,9 @@ def format_topology_table(topo: TopologyMap) -> str:
     summary_lines.append(f"Total Unique MACs  : {total_unique_macs}")
     sections: list[str] = ["\n".join(summary_lines)]
 
+    dev_headers = ["Device", "IP", "Role", "Vendor", "Model", "Active Ports", "MACs"]
+    if show_community:
+        dev_headers.append("Community")
     dev_rows = [
         [
             dev.device_id,
@@ -275,13 +282,14 @@ def format_topology_table(topo: TopologyMap) -> str:
             dev.model or _single_line(dev.discovery.device.sys_descr, max_len=36),
             str(len(dev.discovery.ports)),
             str(_device_unique_macs(dev)),
+            *([dev.snmp_community or "-"] if show_community else []),
         ]
         for dev in topo.devices
     ]
     sections.append(
         "Discovered Devices\n\n"
         + _render_grid(
-            ["Device", "IP", "Role", "Vendor", "Model", "Active Ports", "MACs"],
+            dev_headers,
             dev_rows,
         )
     )
@@ -367,7 +375,11 @@ def format_topology_table(topo: TopologyMap) -> str:
     return "\n\n".join(sections) + "\n"
 
 
-def format_topology_json(topo: TopologyMap) -> str:
+def format_topology_json(
+    topo: TopologyMap,
+    *,
+    show_community: bool = False,
+) -> str:
     """Render full multi-device topology and per-port MAC tables as JSON."""
     total_unique_macs = len(
         {
@@ -398,6 +410,11 @@ def format_topology_json(topo: TopologyMap) -> str:
                 "role": dev.role,
                 "vendor": dev.vendor,
                 "model": dev.model,
+                **(
+                    {"snmp_community": dev.snmp_community}
+                    if show_community
+                    else {}
+                ),
                 "depth": dev.depth,
                 "sys_name": dev.discovery.device.sys_name,
                 "sys_descr": dev.discovery.device.sys_descr,

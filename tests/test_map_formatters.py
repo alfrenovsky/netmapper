@@ -418,3 +418,34 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     parsed = json.loads(json_block)
     assert parsed["seed"]["device_id"] == 'Router "Core"'
     assert len(parsed["devices"]) == 3
+
+
+def test_show_community_in_table_and_json() -> None:
+    from dataclasses import replace
+
+    topo = _sample_topology()
+    devices = (
+        replace(topo.devices[0], snmp_community="newcomm"),
+        replace(topo.devices[1], snmp_community="public"),
+        topo.devices[2],
+    )
+    topo_with_comm = replace(topo, devices=devices)
+
+    default_table = format_topology_table(topo_with_comm)
+    assert "Community" not in default_table
+    assert "newcomm" not in default_table
+
+    comm_table = format_topology_table(topo_with_comm, show_community=True)
+    assert "Community" in comm_table
+    assert "newcomm" in comm_table
+    assert "public" in comm_table
+
+    default_json = json.loads(format_topology_json(topo_with_comm))
+    assert "snmp_community" not in default_json["devices"][0]
+
+    comm_json = json.loads(format_topology_json(topo_with_comm, show_community=True))
+    assert [d["snmp_community"] for d in comm_json["devices"]] == [
+        "newcomm",
+        "public",
+        None,
+    ]

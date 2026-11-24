@@ -57,6 +57,28 @@ from netmapper.vendors import lookup_mac_vendor, resolve_device_vendor_model
 ClientFactory = Callable[[SnmpConfig], SnmpClientProtocol]
 
 _L2_SOURCES = frozenset({"qbridge", "bridge", "cisco-vlan"})
+_DEFAULT_INFRA_ARP_VENDORS = (
+    "mikrotik",
+    "ubiquiti",
+    "tplink",
+    "cisco",
+    "aruba",
+    "hewlettpackard",
+    "hpe",
+    "juniper",
+    "netgear",
+    "dlink",
+    "ruckus",
+    "cambium",
+    "zyxel",
+    "fortinet",
+    "extreme",
+    "alliedtelesis",
+    "huawei",
+    "ruijie",
+    "edgecore",
+    "meraki",
+)
 _SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _LOCAL_IDENTITY_IF_TYPES = frozenset({6, 117, 135, 161, 209})
 _BRIDGE_SVI_IF_TYPES = frozenset({209})
@@ -1066,6 +1088,7 @@ def crawl_topology(
     workers: int = 4,
     probe_arp: bool = False,
     probe_arp_vendors: Sequence[str] = (),
+    auto_probe_arp: bool = True,
     switches_only: bool = False,
     include_self: bool = False,
     show_progress: bool = False,
@@ -1221,6 +1244,20 @@ def crawl_topology(
                 f"Scanned {added.device_id} ({added.mgmt_ip})",
             )
             _enqueue_neighbors(added, next_frontier)
+
+    vendor_filters = tuple(
+        tok
+        for item in probe_arp_vendors
+        for part in item.split(",")
+        if (tok := re.sub(r"[^a-z0-9]+", "", part.strip().lower()))
+    )
+    active_arp_vendors: tuple[str, ...] = ()
+    if vendor_filters:
+        active_arp_vendors = vendor_filters
+    elif not probe_arp and auto_probe_arp:
+        active_arp_vendors = _DEFAULT_INFRA_ARP_VENDORS
+    should_probe_arp = probe_arp or bool(vendor_filters) or auto_probe_arp
+    arp_swept = False
 
     depth = 0
     while (
@@ -1389,86 +1426,98 @@ def crawl_topology(
         frontier = next_frontier
         depth += 1
 
-    # Optional ARP sweep for non-LLDP / non-MikroTik SNMP switches
-    vendor_filters = tuple(
-        tok
-        for item in probe_arp_vendors
-        for part in item.split(",")
-        if (tok := re.sub(r"[^a-z0-9]+", "", part.strip().lower()))
-    )
-    if (probe_arp or vendor_filters) and len(crawled) < max_devices:
-        arp_candidates: list[tuple[str, str, str, str]] = []
-        seen_arp_ips: set[str] = set()
-        for dev in crawled:
-            for port in dev.discovery.ports:
-                for entry in port.entries:
-                    if entry.mac in known_macs:
-                        continue
-                    if vendor_filters:
-                        mac_vendor = lookup_mac_vendor(entry.mac)
-                        if not mac_vendor:
+        # ARP sweep for non-LLDP / non-MikroTik SNMP switches when BFS frontier empties;
+        # newly discovered devices enqueue their neighbors back into frontier.
+        if (
+            not frontier
+            and not arp_swept
+            and should_probe_arp
+            and (max_depth is None or depth <= max_depth)
+            and len(crawled) < max_devices
+        ):
+            arp_swept = True
+            arp_candidates: list[tuple[str, str, str, str]] = []
+            seen_arp_ips: set[str] = set()
+            for dev in crawled:
+                for port in dev.discovery.ports:
+                    for entry in port.entries:
+                        if entry.mac in known_macs:
                             continue
-                        norm_vendor = re.sub(r"[^a-z0-9]+", "", mac_vendor.lower())
-                        if not any(tok in norm_vendor for tok in vendor_filters):
-                            continue
-                    for ip in entry.ips:
-                        if (
-                            ip in visited_hosts
-                            or ip in seen_arp_ips
-                            or not _is_pollable_ip(ip)
-                        ):
-                            continue
-                        seen_arp_ips.add(ip)
-                        arp_candidates.append(
-                            (ip, entry.mac, dev.device_id, port.interface.name)
-                        )
+                        if active_arp_vendors:
+                            mac_vendor = lookup_mac_vendor(entry.mac)
+                            if not mac_vendor:
+                                continue
+                            norm_vendor = re.sub(
+                                r"[^a-z0-9]+", "", mac_vendor.lower()
+                            )
+                            if not any(
+                                tok in norm_vendor for tok in active_arp_vendors
+                            ):
+                                continue
+                        for ip in entry.ips:
+                            if (
+                                ip in visited_hosts
+                                or ip in seen_arp_ips
+                                or not _is_pollable_ip(ip)
+                            ):
+                                continue
+                            seen_arp_ips.add(ip)
+                            arp_candidates.append(
+                                (ip, entry.mac, dev.device_id, port.interface.name)
+                            )
 
-        responders: list[tuple[str, SnmpConfig]] = []
-        if arp_candidates:
-            _debug_log(
-                debug,
-                err_stream,
-                f"Fast-probing {len(arp_candidates)} unvisited ARP IP(s)",
-            )
-            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-                probe_futures = {
-                    pool.submit(
-                        _quick_snmp_probe,
-                        item[0],
-                        base_config,
-                        factory,
-                        timeout=1.0,
-                    ): item
-                    for item in arp_candidates
-                }
-                for fut in as_completed(probe_futures):
-                    ip, _, _, _ = probe_futures[fut]
-                    visited_hosts.add(ip)
-                    working_cfg = fut.result()
-                    if working_cfg is not None:
-                        responders.append((ip, working_cfg))
+            responders: list[tuple[str, SnmpConfig]] = []
+            if arp_candidates:
+                _debug_log(
+                    debug,
+                    err_stream,
+                    f"Fast-probing {len(arp_candidates)} unvisited ARP IP(s)",
+                )
+                with ThreadPoolExecutor(
+                    max_workers=max(1, max(workers, 8))
+                ) as pool:
+                    probe_futures = {
+                        pool.submit(
+                            _quick_snmp_probe,
+                            item[0],
+                            base_config,
+                            factory,
+                            timeout=1.0,
+                        ): item
+                        for item in arp_candidates
+                    }
+                    for fut in as_completed(probe_futures):
+                        ip, _, _, _ = probe_futures[fut]
+                        visited_hosts.add(ip)
+                        working_cfg = fut.result()
+                        if working_cfg is not None:
+                            responders.append((ip, working_cfg))
 
-        if responders and len(crawled) < max_devices:
-            slots = max_devices - len(crawled)
-            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-                poll_futures = {
-                    pool.submit(
-                        _poll_single_device,
-                        ip,
-                        working_cfg,
-                        factory,
-                        depth=depth,
-                        is_seed=False,
-                        include_self=include_self,
-                    ): ip
-                    for ip, working_cfg in responders[:slots]
-                }
-                for fut in as_completed(poll_futures):
-                    try:
-                        polled = fut.result()
-                    except SnmpError:
-                        continue
-                    _merge_or_append(polled, False)
+            if responders and len(crawled) < max_devices:
+                slots = max_devices - len(crawled)
+                with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                    poll_futures = {
+                        pool.submit(
+                            _poll_single_device,
+                            ip,
+                            working_cfg,
+                            factory,
+                            depth=depth,
+                            is_seed=False,
+                            include_self=include_self,
+                        ): ip
+                        for ip, working_cfg in responders[:slots]
+                    }
+                    for fut in as_completed(poll_futures):
+                        try:
+                            polled = fut.result()
+                        except SnmpError:
+                            continue
+                        added = _merge_or_append(polled, False)
+                        if added is not None:
+                            _enqueue_neighbors(added, frontier)
+                if frontier:
+                    depth += 1
 
     # Filter out L2-only neighbors whose MAC turned out to belong to a crawled device
     # or already has a richer IP-bearing unreachable record

@@ -21,10 +21,12 @@ from netmapper.mibs import (
     OID_IP_NET_TO_MEDIA_PHYS,
     OID_IP_NET_TO_MEDIA_TYPE,
     OID_LLDP_LOC_PORT_DESC,
+    OID_LLDP_LOC_PORT_ID,
     OID_LLDP_REM_CHASSIS_ID,
     OID_LLDP_REM_CHASSIS_SUBTYPE,
     OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE,
     OID_LLDP_REM_PORT_DESC,
+    OID_LLDP_REM_PORT_ID,
     OID_LLDP_REM_SYS_NAME,
     OID_MTXR_NEIGHBOR_IDENTITY,
     OID_MTXR_NEIGHBOR_IFINDEX,
@@ -1189,3 +1191,72 @@ def test_probe_arp_vendors_filters_by_oui_and_skips_other_clients() -> None:
     assert [d.device_id for d in topo.devices] == ["CoreRouter", "Omada-AP"]
     assert "10.0.0.50" in probed_hosts
     assert "10.0.0.99" not in probed_hosts
+
+
+def test_default_auto_probe_arp_discovers_infra_and_crawls_behind_it() -> None:
+    rtr_mac = "aa:bb:cc:dd:ee:01"
+    tplink_sw_mac = "24:2f:d0:90:03:00"  # TP-Link
+    pc_mac = "00:11:22:33:44:55"  # Non-infra OUI
+
+    devices_by_host = {
+        "10.0.0.1": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CoreRouter"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "ether1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_IP_NET_TO_MEDIA_PHYS: [
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.50", "Hex-STRING", _mac_to_hex(tplink_sw_mac)),
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.99", "Hex-STRING", _mac_to_hex(pc_mac)),
+                ],
+            },
+        },
+        "10.0.0.50": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "Omada-SW"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "TP-Link Switch"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.11863.1"),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "Gi1/0/1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_LLDP_REM_CHASSIS_SUBTYPE: [SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.0.1.1", "INTEGER", "4")],
+                OID_LLDP_LOC_PORT_ID: [SnmpVarBind(f"{OID_LLDP_LOC_PORT_ID}.1", "STRING", "Gi1/0/1")],
+                OID_LLDP_REM_CHASSIS_ID: [SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_ID}.0.1.1", "Hex-STRING", "de ad be ef 00 02")],
+                OID_LLDP_REM_PORT_ID: [SnmpVarBind(f"{OID_LLDP_REM_PORT_ID}.0.1.1", "STRING", "eth0")],
+                OID_LLDP_REM_SYS_NAME: [SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.0.1.1", "STRING", "Behind-AP")],
+                OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE: [SnmpVarBind(f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.1.1.1.4.10.0.0.51", "INTEGER", "1")],
+            },
+        },
+        "10.0.0.51": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "Behind-AP"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "U6-Lite"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.41112.1"),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "eth0")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+            },
+        },
+    }
+
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+    )
+    assert [d.device_id for d in topo.devices] == ["CoreRouter", "Omada-SW", "Behind-AP"]
+
+    topo_disabled = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        auto_probe_arp=False,
+    )
+    assert [d.device_id for d in topo_disabled.devices] == ["CoreRouter"]

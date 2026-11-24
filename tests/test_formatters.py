@@ -525,7 +525,23 @@ def test_cli_map_probe_arp_vendor_implies_probe_arp(tmp_path: Path) -> None:
         )
     assert rc == 0
     assert mock_crawl.call_args.kwargs["probe_arp"] is True
+    assert mock_crawl.call_args.kwargs["auto_probe_arp"] is True
     assert mock_crawl.call_args.kwargs["probe_arp_vendors"] == [
         "mikrotik,ubiquiti",
         "tp-link",
     ]
+
+    with patch("netmapper.cli.crawl_topology", return_value=empty_topo) as mock_no_arp:
+        rc2 = main(
+            [
+                "map",
+                "--host",
+                "rtr.example.com",
+                "--community",
+                "pub",
+                "--no-probe-arp",
+                "--no-save",
+            ]
+        )
+    assert rc2 == 0
+    assert mock_no_arp.call_args.kwargs["auto_probe_arp"] is False

@@ -259,7 +259,12 @@ def build_parser() -> argparse.ArgumentParser:
     map_group.add_argument(
         "--probe-arp",
         action="store_true",
-        help="Fast-probe unvisited ARP IPs for non-LLDP/non-MikroTik SNMP switches",
+        help="Fast-probe ALL unvisited ARP IPs (not just network-vendor OUIs)",
+    )
+    map_group.add_argument(
+        "--no-probe-arp",
+        action="store_true",
+        help="Disable automatic network-vendor OUI ARP probing (LLDP/CDP/MikroTik neighbors only)",
     )
     map_group.add_argument(
         "--probe-arp-vendor",
@@ -267,7 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="probe_arp_vendors",
         default=[],
         metavar="VENDOR",
-        help="Only ARP-probe MACs whose IEEE OUI vendor matches VENDOR (repeatable or comma-separated, e.g. mikrotik,ubiquiti,tp-link; implies --probe-arp)",
+        help="Override the default network-vendor OUI filter for ARP probing (repeatable or comma-separated)",
     )
     map_group.add_argument(
         "--switches-only",
@@ -491,6 +496,7 @@ def _run_map(args: argparse.Namespace) -> int:
             workers=args.workers,
             probe_arp=args.probe_arp or bool(args.probe_arp_vendors),
             probe_arp_vendors=args.probe_arp_vendors,
+            auto_probe_arp=not args.no_probe_arp,
             switches_only=args.switches_only,
             include_self=args.include_self,
             show_progress=not args.debug,

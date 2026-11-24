@@ -283,7 +283,7 @@ def _update_swos_device(
         ):
             return (
                 "skipped",
-                f"SwOS com is '{current}' (expected '{old_community}')",
+                f"SwOS com is '{current}' (does not match --old-community '{old_community}')",
             )
         enable_note = " (and enable SNMP)" if not was_enabled else ""
         if not apply:

@@ -704,12 +704,14 @@ def infer_topology_links(
 
     dev_by_id = {d.device_id: d for d in devices}
     mac_to_device = _build_unique_mac_owner_map(devices)
-    port_devices, _, lldp_cdp_evidence, remote_port_hint = _collect_observations(
+    port_devices, port_source_rank, lldp_cdp_evidence, remote_port_hint = _collect_observations(
         devices, mac_to_device
     )
 
     dev_port_map: dict[str, list[tuple[str, set[str]]]] = defaultdict(list)
     for (dev_id, port_name), peers in port_devices.items():
+        if port_source_rank.get((dev_id, port_name)) == "arp":
+            continue
         dev_port_map[dev_id].append((port_name, peers))
 
     all_ids = [d.device_id for d in devices]

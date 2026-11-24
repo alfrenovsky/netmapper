@@ -1311,3 +1311,108 @@ def test_jetdirect_printers_are_excluded_during_crawl() -> None:
         probe_arp=True,
     )
     assert [d.device_id for d in topo.devices] == ["CoreRouter"]
+
+
+def test_router_svi_arp_does_not_block_downstream_fdb_links() -> None:
+    from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+    from netmapper.topology import CrawledDevice, infer_topology_links
+
+    rtr = CrawledDevice(
+        device_id="RTR",
+        mgmt_ip="10.0.0.1",
+        all_ips=("10.0.0.1",),
+        chassis_mac="aa:aa:aa:aa:aa:01",
+        own_macs=frozenset({"aa:aa:aa:aa:aa:01"}),
+        role="router",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.1", "RTR", "RouterOS", ".1"),
+            ports=(
+                PortMacs(
+                    interface=InterfaceInfo(1, "sfp1", "sfp1", None, "up", None),
+                    entries=(MacEntry("bb:bb:bb:bb:bb:01", 1, ("10.0.0.2",), "qbridge"),),
+                ),
+                PortMacs(
+                    interface=InterfaceInfo(99, "Bridge", "Bridge", None, "up", None, if_type=209),
+                    entries=(
+                        MacEntry("cc:cc:cc:cc:cc:01", None, ("10.0.0.3",), "arp"),
+                        MacEntry("dd:dd:dd:dd:dd:01", None, ("10.0.0.4",), "arp"),
+                    ),
+                ),
+            ),
+            sources_used=("qbridge", "arp"),
+        ),
+        neighbors=(),
+        depth=0,
+    )
+    sw1 = CrawledDevice(
+        device_id="SW1",
+        mgmt_ip="10.0.0.2",
+        all_ips=("10.0.0.2",),
+        chassis_mac="bb:bb:bb:bb:bb:01",
+        own_macs=frozenset({"bb:bb:bb:bb:bb:01"}),
+        role="switch",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.2", "SW1", "SwOS", ".2"),
+            ports=(
+                PortMacs(
+                    interface=InterfaceInfo(1, "SFP1", "SFP1", None, "up", None),
+                    entries=(MacEntry("aa:aa:aa:aa:aa:01", None, ("10.0.0.1",), "bridge"),),
+                ),
+                PortMacs(
+                    interface=InterfaceInfo(24, "Port24", "Port24", None, "up", None),
+                    entries=(
+                        MacEntry("cc:cc:cc:cc:cc:01", None, ("10.0.0.3",), "bridge"),
+                        MacEntry("dd:dd:dd:dd:dd:01", None, ("10.0.0.4",), "bridge"),
+                    ),
+                ),
+            ),
+            sources_used=("bridge",),
+        ),
+        neighbors=(),
+        depth=1,
+    )
+    sw2 = CrawledDevice(
+        device_id="SW2",
+        mgmt_ip="10.0.0.3",
+        all_ips=("10.0.0.3",),
+        chassis_mac="cc:cc:cc:cc:cc:01",
+        own_macs=frozenset({"cc:cc:cc:cc:cc:01"}),
+        role="switch",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.3", "SW2", "HPE", ".3"),
+            ports=(
+                PortMacs(
+                    interface=InterfaceInfo(24, "24", "24", None, "up", None),
+                    entries=(MacEntry("bb:bb:bb:bb:bb:01", 1, ("10.0.0.2",), "qbridge"),),
+                ),
+                PortMacs(
+                    interface=InterfaceInfo(14, "14", "14", None, "up", None),
+                    entries=(MacEntry("dd:dd:dd:dd:dd:01", 1, ("10.0.0.4",), "qbridge"),),
+                ),
+            ),
+            sources_used=("qbridge",),
+        ),
+        neighbors=(),
+        depth=2,
+    )
+    ap1 = CrawledDevice(
+        device_id="AP1",
+        mgmt_ip="10.0.0.4",
+        all_ips=("10.0.0.4",),
+        chassis_mac="dd:dd:dd:dd:dd:01",
+        own_macs=frozenset({"dd:dd:dd:dd:dd:01"}),
+        role="ap",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.4", "AP1", "UAP-AC-LR", ".4"),
+            ports=(),
+            sources_used=("arp",),
+        ),
+        neighbors=(),
+        depth=3,
+    )
+
+    links, _, _ = infer_topology_links([rtr, sw1, sw2, ap1], ())
+    pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
+    assert ("RTR", "SW1") in pairs
+    assert ("SW1", "SW2") in pairs
+    assert ("AP1", "SW2") in pairs

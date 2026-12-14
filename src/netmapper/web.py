@@ -36,7 +36,7 @@ ALLOWED_ENV_KEYS: tuple[str, ...] = (
     "NETMAPPER_SNMP_WALK_MODE",
 )
 _SECRET_ENV_KEYS = frozenset({"NETMAPPER_SNMP_COMMUNITY"})
-_SCANNED_RE = re.compile(r"^Scanned\s+(.+?)\s+\(([^)]+)\)\s*$")
+_SCANNED_RE = re.compile(r"^Scanned\s+(.+?)\s+\(([^)]+)\)(?:\s+\[(.*)\])?\s*$")
 _SAVED_RE = re.compile(r"^Saved output to\s+(.+?)\s*$")
 _ASSIGN_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
@@ -214,10 +214,13 @@ class ScanManager:
                 line = raw_line.rstrip("\r\n")
                 if not line:
                     continue
-                job.push("log", {"line": line})
                 m_scan = _SCANNED_RE.match(line)
                 if m_scan:
-                    dev = {"device_id": m_scan.group(1), "mgmt_ip": m_scan.group(2)}
+                    dev = {
+                        "device_id": m_scan.group(1),
+                        "mgmt_ip": m_scan.group(2),
+                        "info": m_scan.group(3) or "",
+                    }
                     with job.cond:
                         job.devices.append(dev)
                     job.push("device", dev)
@@ -229,6 +232,8 @@ class ScanManager:
                         if saved_name not in job.outputs:
                             job.outputs.append(saved_name)
                     job.push("file", {"name": saved_name})
+                    continue
+                job.push("log", {"line": line})
 
         rc = proc.wait()
         job.exit_code = rc
@@ -703,7 +708,6 @@ _INDEX_HTML = """<!DOCTYPE html>
 
     <section class="card progress-card">
       <h2>Live Scan (<span id="dev-count">0</span> devices)</h2>
-      <div id="devices-grid" class="devices-grid"></div>
       <div id="log-box" class="log-box">Ready.</div>
     </section>
   </div>
@@ -721,11 +725,12 @@ _INDEX_HTML = """<!DOCTYPE html>
 const btnScan = document.getElementById("btn-scan");
 const scanMsg = document.getElementById("scan-msg");
 const devCountEl = document.getElementById("dev-count");
-const devicesGrid = document.getElementById("devices-grid");
 const logBox = document.getElementById("log-box");
 const topoFrame = document.getElementById("topo-frame");
 
 let activeSource = null;
+let scanStartMs = 0;
+let devCount = 0;
 
 function setStatus(state, text) {
   btnScan.className = state || "";
@@ -743,12 +748,12 @@ function appendLog(line) {
   logBox.scrollTop = logBox.scrollHeight;
 }
 
-function addDeviceChip(dev) {
-  const span = document.createElement("span");
-  span.className = "chip";
-  span.textContent = dev.device_id + " (" + dev.mgmt_ip + ")";
-  devicesGrid.appendChild(span);
-  devCountEl.textContent = String(devicesGrid.children.length);
+function addDeviceLine(dev) {
+  devCount += 1;
+  devCountEl.textContent = String(devCount);
+  const elapsed = ((Date.now() - scanStartMs) / 1000).toFixed(1) + "s";
+  const extra = dev.info ? " (" + dev.info + ")" : "";
+  appendLog("   " + dev.mgmt_ip + " - " + elapsed + " - " + dev.device_id + extra);
 }
 
 async function loadConfig() {
@@ -789,7 +794,7 @@ document.getElementById("btn-clear-data").addEventListener("click", async () => 
     scanMsg.textContent = data.error || "Could not delete data.";
     return;
   }
-  devicesGrid.innerHTML = "";
+  devCount = 0;
   devCountEl.textContent = "0";
   logBox.textContent = "Ready.";
   setStatus("", "idle");
@@ -802,10 +807,15 @@ function connectStream(jobId) {
   activeSource = new EventSource("/api/scan/" + jobId + "/stream");
   activeSource.addEventListener("log", (ev) => {
     const d = JSON.parse(ev.data);
-    appendLog(d.line);
+    const line = d.line || "";
+    if (line.startsWith("Scanning ")) {
+      appendLog(line.endsWith("...") ? line.slice(0, -3) : line);
+    } else {
+      appendLog("   " + line);
+    }
   });
   activeSource.addEventListener("device", (ev) => {
-    addDeviceChip(JSON.parse(ev.data));
+    addDeviceLine(JSON.parse(ev.data));
   });
   activeSource.addEventListener("file", (ev) => {
     const d = JSON.parse(ev.data);
@@ -857,8 +867,9 @@ btnScan.addEventListener("click", async () => {
   clearTimeout(saveTimer);
   await saveConfigNow();
   scanMsg.textContent = "";
-  devicesGrid.innerHTML = "";
+  devCount = 0;
   devCountEl.textContent = "0";
+  scanStartMs = Date.now();
   logBox.textContent = "";
   btnScan.disabled = true;
   setStatus("running", "scanning...");

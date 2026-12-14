@@ -1274,10 +1274,16 @@ def crawl_topology(
                 err_stream,
                 f"{note} {added.device_id} ({added.mgmt_ip}, role={added.role}, depth={cur_depth}, own_macs={len(added.own_macs)})",
             )
+            hw = " ".join(p for p in (added.vendor, added.model) if p)
+            mac_total = len({e.mac for p in added.discovery.ports for e in p.entries})
+            meta_parts = [added.role]
+            if hw:
+                meta_parts.append(hw)
+            meta_parts.append(f"{len(added.discovery.ports)}p/{mac_total}m")
             _progress_log(
                 show_progress and not debug,
                 err_stream,
-                f"Scanned {added.device_id} ({added.mgmt_ip})",
+                f"Scanned {added.device_id} ({added.mgmt_ip}) [{', '.join(meta_parts)}]",
             )
             _enqueue_neighbors(added, next_frontier)
 

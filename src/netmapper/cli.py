@@ -532,8 +532,6 @@ def _run_map(args: argparse.Namespace) -> int:
 
     if args.debug:
         print(f"[debug] config: {config!r}", file=sys.stderr)
-    else:
-        print(f"Scanning {config.host}...", file=sys.stderr, flush=True)
 
     try:
         topo = crawl_topology(

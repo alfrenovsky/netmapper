@@ -232,6 +232,7 @@ class ScanManager:
                     with job.cond:
                         if saved_name not in job.outputs:
                             job.outputs.append(saved_name)
+                    job.push("file", {"name": saved_name})
 
         rc = proc.wait()
         job.exit_code = rc
@@ -512,6 +513,12 @@ _INDEX_HTML = """<!DOCTYPE html>
       </div>
     </section>
 
+    <section class="card progress-card">
+      <h2>Live Scan (<span id="dev-count">0</span> devices)</h2>
+      <div id="devices-grid" class="devices-grid"></div>
+      <div id="log-box" class="log-box">Ready.</div>
+    </section>
+
     <section class="card">
       <h2>Basic Config (<code>project.env</code>)</h2>
       <div class="field">
@@ -556,12 +563,6 @@ _INDEX_HTML = """<!DOCTYPE html>
   </div>
 
   <div class="content-col">
-    <section class="card progress-card">
-      <h2>Live Scan Progress (<span id="dev-count">0</span> devices)</h2>
-      <div id="devices-grid" class="devices-grid"></div>
-      <div id="log-box" class="log-box">Ready.</div>
-    </section>
-
     <section class="card results-card">
       <div class="card-head">
         <h2>Topology Results</h2>
@@ -664,6 +665,10 @@ function connectStream(jobId) {
   });
   activeSource.addEventListener("device", (ev) => {
     addDeviceChip(JSON.parse(ev.data));
+  });
+  activeSource.addEventListener("file", (ev) => {
+    const d = JSON.parse(ev.data);
+    loadFiles(d.name && d.name.endsWith(".html") ? d.name : undefined);
   });
   activeSource.addEventListener("done", (ev) => {
     const d = JSON.parse(ev.data);

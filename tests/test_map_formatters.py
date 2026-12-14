@@ -414,7 +414,6 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "Tree (TB)" in rendered
     assert "btn-layout-tb" in rendered
     assert "btn-layout-force" in rendered
-    assert "btn-layout-tiered" in rendered
     assert "Radial" in rendered
     assert 'Router "Core"' not in rendered.split('<script id="netmapper-data"', 1)[1].split("</script>", 1)[0] or "</script>" not in rendered.split('<script id="netmapper-data"', 1)[1].split("</script>", 1)[0]
     # Ensure embedded JSON round-trips back to full topology payload

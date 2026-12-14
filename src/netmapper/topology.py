@@ -6,7 +6,7 @@ import ipaddress
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
@@ -858,6 +858,61 @@ def infer_topology_links(
         )
         linked_devices.add(u)
         linked_devices.add(v)
+
+    # 2b. Attach any disconnected sub-tree (e.g. a switch linked only to its APs) back to the seed tree
+    link_adj: dict[str, set[str]] = defaultdict(set)
+    for lnk in links:
+        link_adj[lnk.src_device_id].add(lnk.dst_device_id)
+        link_adj[lnk.dst_device_id].add(lnk.src_device_id)
+
+    seed_reachable: set[str] = set()
+    seed_root = devices[0].device_id
+    q_seed: deque[str] = deque([seed_root])
+    seed_reachable.add(seed_root)
+    while q_seed:
+        cur = q_seed.popleft()
+        for nxt in link_adj.get(cur, ()):
+            if nxt not in seed_reachable:
+                seed_reachable.add(nxt)
+                q_seed.append(nxt)
+
+    for dev in sorted(devices, key=lambda d: (d.depth, d.device_id)):
+        v = dev.device_id
+        if v in seed_reachable:
+            continue
+        candidates_island: list[tuple[int, int, str, str]] = []
+        for (u, p), peers in port_devices.items():
+            if u not in seed_reachable or v not in peers:
+                continue
+            inline_penalty = 1 if _has_inline_bridge(u, v) else 0
+            candidates_island.append((inline_penalty, len(peers), u, p))
+        if not candidates_island:
+            continue
+        candidates_island.sort(
+            key=lambda item: (item[0], item[1], item[2], natural_sort_key(item[3]))
+        )
+        _, _, u, p = candidates_island[0]
+        dst_port = _pick_uplink_port(dev, u, port_devices, remote_port_hint)
+        method = "lldp" if (u, p, v) in lldp_cdp_evidence else "fdb"
+        links.append(
+            TopologyLink(
+                src_device_id=u,
+                src_port=p,
+                dst_device_id=v,
+                dst_port=dst_port,
+                method=method,
+            )
+        )
+        link_adj[u].add(v)
+        link_adj[v].add(u)
+        q_island: deque[str] = deque([v])
+        seed_reachable.add(v)
+        while q_island:
+            cur = q_island.popleft()
+            for nxt in link_adj.get(cur, ()):
+                if nxt not in seed_reachable:
+                    seed_reachable.add(nxt)
+                    q_island.append(nxt)
 
     # 3. Refine unreachable neighbor attachment to most-specific observing switch port
     mac_observers: dict[str, list[tuple[int, str, str]]] = defaultdict(list)

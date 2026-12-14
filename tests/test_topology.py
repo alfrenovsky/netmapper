@@ -1673,3 +1673,86 @@ def test_vlan_interface_arp_does_not_create_false_unmanaged_segment() -> None:
     assert segments == ()
     pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
     assert pairs == {("AP1", "SW-HALL"), ("AP2", "SW-HALL")}
+
+
+def test_disconnected_switch_with_aps_attaches_to_seed_tree() -> None:
+    from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+    from netmapper.topology import CrawledDevice, infer_topology_links
+
+    core_mac = "00:11:22:33:44:01"
+    hall_mac = "00:11:22:33:44:02"
+    ap1_mac = "00:11:22:33:44:11"
+
+    core = CrawledDevice(
+        device_id="CORE",
+        mgmt_ip="10.0.0.1",
+        all_ips=("10.0.0.1",),
+        chassis_mac=core_mac,
+        own_macs=(core_mac,),
+        role="switch",
+        vendor="MikroTik",
+        model="CSS326",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.1", "CORE", "CSS326", ".1"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(15, "Port15", "Port15", None, "up", None, 6),
+                    (MacEntry(hall_mac, None, (), "bridge"),),
+                ),
+            ),
+            sources_used=("bridge",),
+        ),
+        neighbors=(),
+        depth=0,
+    )
+    hall = CrawledDevice(
+        device_id="SW-HALL",
+        mgmt_ip="10.0.0.2",
+        all_ips=("10.0.0.2",),
+        chassis_mac=hall_mac,
+        own_macs=(hall_mac,),
+        role="switch",
+        vendor="TP-Link",
+        model="Omada",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.2", "SW-HALL", "Omada Switch", ".2"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(1, "Port1", "Port1", None, "up", None, 6),
+                    (MacEntry(ap1_mac, None, (), "qbridge"),),
+                ),
+                # Uplink port did not learn CORE's MAC (e.g. only saw downstream traffic)
+                PortMacs(InterfaceInfo(6, "Port6", "Port6", None, "up", None, 6), ()),
+            ),
+            sources_used=("qbridge",),
+        ),
+        neighbors=(),
+        depth=1,
+    )
+    ap1 = CrawledDevice(
+        device_id="AP1",
+        mgmt_ip="10.0.0.11",
+        all_ips=("10.0.0.11",),
+        chassis_mac=ap1_mac,
+        own_macs=(ap1_mac,),
+        role="ap",
+        vendor="Ubiquiti",
+        model="U6+",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.11", "AP1", "U6+", ".3"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(1, "br0", "br0", None, "up", None, 209),
+                    (MacEntry(hall_mac, None, ("10.0.0.2",), "arp"),),
+                ),
+            ),
+            sources_used=("arp",),
+        ),
+        neighbors=(),
+        depth=2,
+    )
+
+    links, segments, _ = infer_topology_links([core, hall, ap1], ())
+    assert segments == ()
+    pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
+    assert pairs == {("AP1", "SW-HALL"), ("CORE", "SW-HALL")}

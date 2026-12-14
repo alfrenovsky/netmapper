@@ -116,3 +116,13 @@ def test_web_scan_stream_concurrency_and_file_serving(tmp_path: Path) -> None:
 
     # Path traversal rejected
     assert client.get("/data/../../etc/passwd").status_code == 404
+
+    # Delete all data clears files and subdirectories
+    sub_dir = data_dir / "devices"
+    sub_dir.mkdir()
+    (sub_dir / "sw_macs.json").write_text("{}", encoding="utf-8")
+    del_res = client.delete("/api/files")
+    assert del_res.status_code == 200
+    assert del_res.get_json()["deleted"] == 2
+    assert data_dir.is_dir()
+    assert list(data_dir.iterdir()) == []

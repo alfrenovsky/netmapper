@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -356,7 +357,22 @@ _INDEX_HTML = """<!DOCTYPE html>
     font-size: 13px;
   }
   button.secondary { background: transparent; color: var(--text); }
+  button.danger {
+    background: transparent;
+    color: var(--err);
+    border-color: var(--err);
+    padding: 5px 10px;
+    font-size: 12px;
+  }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .card-head h2 { margin: 0; }
   .msg { font-size: 12px; margin-top: 8px; color: var(--muted); min-height: 16px; }
   .sidebar-col {
     display: flex;
@@ -520,7 +536,10 @@ _INDEX_HTML = """<!DOCTYPE html>
     </section>
 
     <section class="card results-card">
-      <h2>Topology Results</h2>
+      <div class="card-head">
+        <h2>Topology Results</h2>
+        <button id="btn-clear-data" class="danger" type="button">Delete All Data</button>
+      </div>
       <div id="files-list" class="files-list"></div>
       <iframe id="topo-frame" title="Topology preview" hidden></iframe>
     </section>
@@ -587,8 +606,27 @@ async function loadFiles(preferredHtml) {
   if (htmlFile) {
     topoFrame.hidden = false;
     topoFrame.src = "/data/" + encodeURIComponent(htmlFile) + "?t=" + Date.now();
+  } else {
+    topoFrame.hidden = true;
+    topoFrame.src = "about:blank";
   }
 }
+
+document.getElementById("btn-clear-data").addEventListener("click", async () => {
+  if (!confirm("Delete all generated topology and device files?")) return;
+  const res = await fetch("/api/files", { method: "DELETE" });
+  const data = await res.json();
+  if (!res.ok) {
+    scanMsg.textContent = data.error || "Could not delete data.";
+    return;
+  }
+  devicesGrid.innerHTML = "";
+  devCountEl.textContent = "0";
+  logBox.textContent = "Ready.";
+  setStatus("", "idle");
+  scanMsg.textContent = "Deleted " + data.deleted + " item(s).";
+  loadFiles();
+});
 
 function connectStream(jobId) {
   if (activeSource) activeSource.close();
@@ -751,6 +789,21 @@ def create_app(
     @app.get("/api/files")
     def list_files() -> Response:
         return jsonify({"files": _list_output_files(resolved_data_dir)})
+
+    @app.delete("/api/files")
+    def clear_files() -> tuple[Response, int] | Response:
+        active = manager.active_job()
+        if active is not None and active.status == "running":
+            return jsonify({"error": "Cannot delete data while a scan is running"}), 409
+        deleted = 0
+        if resolved_data_dir.is_dir():
+            for item in list(resolved_data_dir.iterdir()):
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+                deleted += 1
+        return jsonify({"deleted": deleted})
 
     @app.get("/data/<path:filename>")
     def serve_data(filename: str) -> Response:

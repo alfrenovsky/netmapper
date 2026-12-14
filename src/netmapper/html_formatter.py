@@ -778,11 +778,32 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       if (e.label) {
         const lbl = document.createElementNS("http://www.w3.org/2000/svg", "text");
-        lbl.setAttribute("x", ((p1.x + p2.x) / 2).toFixed(1));
-        lbl.setAttribute("y", ((p1.y + p2.y) / 2 - 4).toFixed(1));
+        const lx = ((p1.x + p2.x) / 2).toFixed(1);
+        const ly = ((p1.y + p2.y) / 2 - 4).toFixed(1);
+        lbl.setAttribute("x", lx);
+        lbl.setAttribute("y", ly);
         lbl.setAttribute("text-anchor", "middle");
         lbl.setAttribute("class", "edge-label");
-        lbl.textContent = e.label;
+        const parts = e.label.split(" <-> ");
+        if (parts.length === 2) {
+          const arrows = layoutMode === "tree"
+            ? ["\u25c0 ", "\u25b6 "]
+            : layoutMode === "tree-tb"
+              ? ["\u25b2 ", "\u25bc "]
+              : ["\u2191 ", "\u2193 "];
+          const t1 = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
+          t1.setAttribute("x", lx);
+          t1.setAttribute("dy", "-0.35em");
+          t1.textContent = arrows[0] + parts[0];
+          const t2 = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
+          t2.setAttribute("x", lx);
+          t2.setAttribute("dy", "1.15em");
+          t2.textContent = arrows[1] + parts[1];
+          lbl.appendChild(t1);
+          lbl.appendChild(t2);
+        } else {
+          lbl.textContent = e.label;
+        }
         edgesLayer.appendChild(lbl);
       }
     }

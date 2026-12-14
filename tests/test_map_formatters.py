@@ -427,6 +427,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "netmapper-retry-unreachable" in rendered
     assert "collapseApsActive" in rendered
     assert "function roleIconSvg(role)" in rendered
+    assert 'e.label.split(" <-> ")' in rendered
 
 
 def test_show_community_in_table_and_json() -> None:

@@ -310,17 +310,18 @@ _INDEX_HTML = """<!DOCTYPE html>
     gap: 12px;
   }
   header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
-  .badge {
-    font-size: 12px;
-    padding: 3px 9px;
-    border-radius: 999px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    color: var(--muted);
+  #btn-scan.running {
+    background: #0f172a;
+    color: var(--accent);
+    border-color: var(--accent);
+    opacity: 1;
   }
-  .badge.running { color: var(--accent); border-color: var(--accent); }
-  .badge.done { color: var(--ok); border-color: var(--ok); }
-  .badge.error { color: var(--err); border-color: var(--err); }
+  #btn-scan.done {
+    border-color: var(--ok);
+  }
+  #btn-scan.error {
+    border-color: var(--err);
+  }
   main {
     flex: 1 1 auto;
     min-height: 0;
@@ -630,10 +631,9 @@ _INDEX_HTML = """<!DOCTYPE html>
 <header>
   <div class="header-left">
     <h1>netmapper</h1>
-    <button id="btn-scan" type="button">Start Scan</button>
     <span id="scan-msg" class="msg" style="margin-top:0;"></span>
   </div>
-  <span id="status-badge" class="badge">idle</span>
+  <button id="btn-scan" type="button">Start Scan</button>
 </header>
 <main>
   <div class="sidebar-col">
@@ -717,7 +717,6 @@ _INDEX_HTML = """<!DOCTYPE html>
   </div>
 </main>
 <script>
-const statusBadge = document.getElementById("status-badge");
 const btnScan = document.getElementById("btn-scan");
 const scanMsg = document.getElementById("scan-msg");
 const devCountEl = document.getElementById("dev-count");
@@ -729,8 +728,14 @@ const topoFrame = document.getElementById("topo-frame");
 let activeSource = null;
 
 function setStatus(state, text) {
-  statusBadge.className = "badge " + state;
-  statusBadge.textContent = text || state;
+  btnScan.className = state || "";
+  if (state === "running") {
+    btnScan.disabled = true;
+    btnScan.textContent = text || "Scanning...";
+  } else {
+    btnScan.disabled = false;
+    btnScan.textContent = "Start Scan";
+  }
 }
 
 function appendLog(line) {

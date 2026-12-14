@@ -340,7 +340,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="btn-group" role="group" aria-label="Collapse controls">
       <button id="btn-collapse-aps" type="button">Collapse APs</button>
-      <button id="btn-collapse-d2" type="button">Depth &le; 2</button>
       <button id="btn-expand-all" type="button">Expand All</button>
     </div>
     <div class="btn-group" role="group" aria-label="Zoom">
@@ -955,15 +954,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       if (n.children.some((c) => nodesById.get(c).role === "ap")) {
         collapsed.add(id);
       }
-    }
-    render();
-    fitToView();
-  });
-  document.getElementById("btn-collapse-d2").addEventListener("click", () => {
-    autoExpandedForSearch.clear();
-    collapsed.clear();
-    for (const [id, n] of nodesById.entries()) {
-      if (n.depth >= 2 && n.children.length > 0) collapsed.add(id);
     }
     render();
     fitToView();

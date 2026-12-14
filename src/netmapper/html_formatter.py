@@ -464,6 +464,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const nodesById = new Map();
   const rootIds = [];
   const extraEdges = [];
+  const linkPortsByDev = new Map();
   const macInfoByMac = new Map();
   const ipToHostname = new Map();
   const rdnsCache = new Map();
@@ -499,6 +500,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     nodesById.clear();
     rootIds.length = 0;
     extraEdges.length = 0;
+    linkPortsByDev.clear();
     macInfoByMac.clear();
     ipToHostname.clear();
 
@@ -553,6 +555,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     for (const id of nodesById.keys()) adj.set(id, []);
     for (const lnk of data.links || []) {
       if (!nodesById.has(lnk.src_device_id) || !nodesById.has(lnk.dst_device_id)) continue;
+      if (!linkPortsByDev.has(lnk.src_device_id)) linkPortsByDev.set(lnk.src_device_id, new Set());
+      if (!linkPortsByDev.has(lnk.dst_device_id)) linkPortsByDev.set(lnk.dst_device_id, new Set());
+      if (lnk.src_port) linkPortsByDev.get(lnk.src_device_id).add(lnk.src_port);
+      if (lnk.dst_port) linkPortsByDev.get(lnk.dst_device_id).add(lnk.dst_port);
       adj.get(lnk.src_device_id).push({
         peer: lnk.dst_device_id,
         label: lnk.src_port + " <-> " + lnk.dst_port,
@@ -1346,21 +1352,32 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       const matchedIds = identityHits.slice();
       if (matchedIds.length === 0) {
+        const isBridgePort = (name) => /^(br[_-]|bridge|vlan|lo\b)/i.test(name || "");
+        const accessHits = [];
+        const fallbackHits = [];
         for (const [id, node] of nodesById.entries()) {
           if (node.kind !== "device") continue;
           const d = node.raw;
-          outer: for (const p of d.ports || []) {
-            for (const e of p.entries || []) {
-              if (
+          const linkPorts = linkPortsByDev.get(id) || new Set();
+          let hasAccessHit = false;
+          let hasAnyHit = false;
+          for (const p of d.ports || []) {
+            const portMatches = (p.entries || []).some(
+              (e) =>
                 e.mac.toLowerCase().includes(searchQuery) ||
                 (e.ips || []).some((ip) => ip.toLowerCase().includes(searchQuery))
-              ) {
-                matchedIds.push(id);
-                break outer;
-              }
+            );
+            if (!portMatches) continue;
+            hasAnyHit = true;
+            if (!linkPorts.has(p.name) && !isBridgePort(p.name)) {
+              hasAccessHit = true;
+              break;
             }
           }
+          if (hasAccessHit) accessHits.push(id);
+          else if (hasAnyHit) fallbackHits.push(id);
         }
+        matchedIds.push(...(accessHits.length ? accessHits : fallbackHits));
       }
 
       for (const id of matchedIds) {

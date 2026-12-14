@@ -596,13 +596,20 @@ _INDEX_HTML = """<!DOCTYPE html>
     background: #020617;
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 10px;
+    padding: 6px 8px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
+    font-size: 11px;
+    line-height: 1.3;
     height: 140px;
-    overflow-y: auto;
-    white-space: pre-wrap;
+    overflow: auto;
+    white-space: pre;
   }
+  .log-entry {
+    padding: 4px 0;
+    border-bottom: 1px solid #1e293b;
+  }
+  .log-entry:last-child { border-bottom: none; }
+  .log-sub { color: var(--muted); }
   .files-list {
     flex: 0 0 auto;
     display: flex;
@@ -743,8 +750,19 @@ function setStatus(state, text) {
   }
 }
 
-function appendLog(line) {
-  logBox.textContent += (logBox.textContent ? "\\n" : "") + line;
+function appendEntry(title, subtitle) {
+  const row = document.createElement("div");
+  row.className = "log-entry";
+  const l1 = document.createElement("div");
+  l1.textContent = title;
+  row.appendChild(l1);
+  if (subtitle) {
+    const l2 = document.createElement("div");
+    l2.className = "log-sub";
+    l2.textContent = subtitle;
+    row.appendChild(l2);
+  }
+  logBox.appendChild(row);
   logBox.scrollTop = logBox.scrollHeight;
 }
 
@@ -752,8 +770,8 @@ function addDeviceLine(dev) {
   devCount += 1;
   devCountEl.textContent = String(devCount);
   const elapsed = ((Date.now() - scanStartMs) / 1000).toFixed(1) + "s";
-  const extra = dev.info ? " (" + dev.info + ")" : "";
-  appendLog("   " + dev.mgmt_ip + " - " + elapsed + " - " + dev.device_id + extra);
+  const detail = dev.mgmt_ip + " - " + elapsed + (dev.info ? " - " + dev.info : "");
+  appendEntry(dev.device_id, "   " + detail);
 }
 
 async function loadConfig() {
@@ -807,11 +825,14 @@ function connectStream(jobId) {
   activeSource = new EventSource("/api/scan/" + jobId + "/stream");
   activeSource.addEventListener("log", (ev) => {
     const d = JSON.parse(ev.data);
-    const line = d.line || "";
+    let line = d.line || "";
     if (line.startsWith("Scanning ")) {
-      appendLog(line.endsWith("...") ? line.slice(0, -3) : line);
+      line = line.slice(9);
+      if (line.endsWith("...")) line = line.slice(0, -3);
+      if (logBox.children.length > 0) return;
+      appendEntry(line, null);
     } else {
-      appendLog("   " + line);
+      appendEntry(line, null);
     }
   });
   activeSource.addEventListener("device", (ev) => {

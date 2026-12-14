@@ -304,10 +304,10 @@ _INDEX_HTML = """<!DOCTYPE html>
     gap: 12px;
     background: #0b1220;
   }
-  .header-left {
+  .header-left, .header-right {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
   }
   header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
   #btn-scan.running {
@@ -633,7 +633,10 @@ _INDEX_HTML = """<!DOCTYPE html>
     <h1>netmapper</h1>
     <span id="scan-msg" class="msg" style="margin-top:0;"></span>
   </div>
-  <button id="btn-scan" type="button">Start Scan</button>
+  <div class="header-right">
+    <button id="btn-clear-data" class="danger" type="button" title="Delete all generated topology and device files">RESET</button>
+    <button id="btn-scan" type="button">Start Scan</button>
+  </div>
 </header>
 <main>
   <div class="sidebar-col">
@@ -709,7 +712,6 @@ _INDEX_HTML = """<!DOCTYPE html>
     <section class="card results-card">
       <div class="card-head">
         <h2>Topology Results</h2>
-        <button id="btn-clear-data" class="danger" type="button">Delete All Data</button>
       </div>
       <iframe id="topo-frame" title="Topology preview" hidden></iframe>
     </section>

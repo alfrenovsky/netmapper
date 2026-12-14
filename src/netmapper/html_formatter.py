@@ -336,6 +336,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
     <div class="btn-group" role="group" aria-label="Layout">
       <button id="btn-layout-tree" class="active" type="button">Tree (LR)</button>
+      <button id="btn-layout-tb" type="button">Tree (TB)</button>
       <button id="btn-layout-radial" type="button">Radial</button>
     </div>
     <div class="btn-group" role="group" aria-label="Collapse controls">
@@ -638,33 +639,34 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   function computePositions(visible) {
     const pos = new Map();
-    if (layoutMode === "tree") {
-      function leafWeight(id) {
-        const n = nodesById.get(id);
-        if (isCollapsedEffective(id) || n.children.length === 0) return 1;
-        return n.children.reduce((acc, c) => acc + (visible.has(c) ? leafWeight(c) : 0), 0) || 1;
-      }
-      let nextY = 0;
-      const ROW_GAP = 86;
-      const COL_GAP = 320;
+    if (layoutMode === "tree" || layoutMode === "tree-tb") {
+      let nextSlot = 0;
+      const ROW_GAP = layoutMode === "tree" ? 86 : 155;
+      const COL_GAP = layoutMode === "tree" ? 320 : 290;
 
       function place(id, depth) {
         const n = nodesById.get(id);
         const visChildren = isCollapsedEffective(id) ? [] : n.children.filter((c) => visible.has(c));
         if (visChildren.length === 0) {
-          const y = nextY * ROW_GAP;
-          nextY += 1;
-          pos.set(id, { x: depth * COL_GAP, y });
-          return y;
+          const slot = nextSlot;
+          nextSlot += 1;
+          const coords = layoutMode === "tree"
+            ? { x: depth * COL_GAP, y: slot * ROW_GAP }
+            : { x: slot * COL_GAP, y: depth * ROW_GAP };
+          pos.set(id, coords);
+          return layoutMode === "tree" ? coords.y : coords.x;
         }
-        const ys = visChildren.map((c) => place(c, depth + 1));
-        const midY = (ys[0] + ys[ys.length - 1]) / 2;
-        pos.set(id, { x: depth * COL_GAP, y: midY });
-        return midY;
+        const childCenters = visChildren.map((c) => place(c, depth + 1));
+        const mid = (childCenters[0] + childCenters[childCenters.length - 1]) / 2;
+        const coords = layoutMode === "tree"
+          ? { x: depth * COL_GAP, y: mid }
+          : { x: mid, y: depth * ROW_GAP };
+        pos.set(id, coords);
+        return mid;
       }
       for (const r of rootIds) {
         place(r, 0);
-        nextY += 1;
+        nextSlot += 1;
       }
     } else {
       function leafWeight(id) {
@@ -723,6 +725,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       if (layoutMode === "tree") {
         const mx = (p1.x + p2.x) / 2;
         d = "M " + p1.x + " " + p1.y + " C " + mx + " " + p1.y + ", " + mx + " " + p2.y + ", " + p2.x + " " + p2.y;
+      } else if (layoutMode === "tree-tb") {
+        const my = (p1.y + p2.y) / 2;
+        d = "M " + p1.x + " " + p1.y + " C " + p1.x + " " + my + ", " + p2.x + " " + my + ", " + p2.x + " " + p2.y;
       } else {
         d = "M " + p1.x + " " + p1.y + " L " + p2.x + " " + p2.y;
       }
@@ -951,20 +956,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
 
   // Toolbar bindings
-  document.getElementById("btn-layout-tree").addEventListener("click", (ev) => {
-    layoutMode = "tree";
-    ev.target.classList.add("active");
-    document.getElementById("btn-layout-radial").classList.remove("active");
+  function setLayoutButton(activeId, mode) {
+    layoutMode = mode;
+    for (const id of ["btn-layout-tree", "btn-layout-tb", "btn-layout-radial"]) {
+      document.getElementById(id).classList.toggle("active", id === activeId);
+    }
     render();
     fitToView();
-  });
-  document.getElementById("btn-layout-radial").addEventListener("click", (ev) => {
-    layoutMode = "radial";
-    ev.target.classList.add("active");
-    document.getElementById("btn-layout-tree").classList.remove("active");
-    render();
-    fitToView();
-  });
+  }
+  document.getElementById("btn-layout-tree").addEventListener("click", () => setLayoutButton("btn-layout-tree", "tree"));
+  document.getElementById("btn-layout-tb").addEventListener("click", () => setLayoutButton("btn-layout-tb", "tree-tb"));
+  document.getElementById("btn-layout-radial").addEventListener("click", () => setLayoutButton("btn-layout-radial", "radial"));
   document.getElementById("btn-collapse-aps").addEventListener("click", () => {
     autoExpandedForSearch.clear();
     collapsed.clear();

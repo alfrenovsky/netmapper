@@ -534,7 +534,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     </section>
 
     <details class="card">
-      <summary><span>Basic Config (<code>project.env</code>)</span></summary>
+      <summary><span>Basic Config</span></summary>
       <div class="field">
         <label for="cfg-host">Host:</label>
         <input id="cfg-host" type="text" />
@@ -570,7 +570,7 @@ _INDEX_HTML = """<!DOCTYPE html>
         </div>
       </div>
       <div class="actions">
-        <button id="btn-save-cfg" class="secondary" type="button">Save to project.env</button>
+        <button id="btn-save-cfg" class="secondary" type="button">Save Config</button>
         <span id="cfg-msg" class="msg"></span>
       </div>
     </details>
@@ -711,7 +711,7 @@ document.getElementById("btn-save-cfg").addEventListener("click", async () => {
     body: JSON.stringify(payload),
   });
   if (res.ok) {
-    msgEl.textContent = "Saved to project.env.";
+    msgEl.textContent = "Config saved.";
     loadConfig();
   } else {
     msgEl.textContent = "Failed to save config.";

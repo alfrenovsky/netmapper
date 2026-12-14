@@ -1697,7 +1697,10 @@ def test_disconnected_switch_with_aps_attaches_to_seed_tree() -> None:
             ports=(
                 PortMacs(
                     InterfaceInfo(15, "Port15", "Port15", None, "up", None, 6),
-                    (MacEntry(hall_mac, None, (), "bridge"),),
+                    (
+                        MacEntry(hall_mac, None, (), "bridge"),
+                        MacEntry(ap1_mac, None, (), "bridge"),
+                    ),
                 ),
             ),
             sources_used=("bridge",),
@@ -1730,7 +1733,7 @@ def test_disconnected_switch_with_aps_attaches_to_seed_tree() -> None:
         depth=1,
     )
     ap1 = CrawledDevice(
-        device_id="AP1",
+        device_id="AP-Alpha",
         mgmt_ip="10.0.0.11",
         all_ips=("10.0.0.11",),
         chassis_mac=ap1_mac,
@@ -1739,7 +1742,7 @@ def test_disconnected_switch_with_aps_attaches_to_seed_tree() -> None:
         vendor="Ubiquiti",
         model="U6+",
         discovery=DiscoveryResult(
-            device=DeviceInfo("10.0.0.11", "AP1", "U6+", ".3"),
+            device=DeviceInfo("10.0.0.11", "AP-Alpha", "U6+", ".3"),
             ports=(
                 PortMacs(
                     InterfaceInfo(1, "br0", "br0", None, "up", None, 209),
@@ -1749,10 +1752,10 @@ def test_disconnected_switch_with_aps_attaches_to_seed_tree() -> None:
             sources_used=("arp",),
         ),
         neighbors=(),
-        depth=2,
+        depth=1,
     )
 
     links, segments, _ = infer_topology_links([core, hall, ap1], ())
     assert segments == ()
     pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
-    assert pairs == {("AP1", "SW-HALL"), ("CORE", "SW-HALL")}
+    assert pairs == {("AP-Alpha", "SW-HALL"), ("CORE", "SW-HALL")}

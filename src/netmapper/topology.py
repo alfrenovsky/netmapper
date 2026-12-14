@@ -876,7 +876,11 @@ def infer_topology_links(
                 seed_reachable.add(nxt)
                 q_seed.append(nxt)
 
-    for dev in sorted(devices, key=lambda d: (d.depth, d.device_id)):
+    _role_attach_priority = {"router": 0, "switch": 1, "device": 2, "ap": 3}
+    for dev in sorted(
+        devices,
+        key=lambda d: (_role_attach_priority.get(d.role, 2), d.depth, d.device_id),
+    ):
         v = dev.device_id
         if v in seed_reachable:
             continue

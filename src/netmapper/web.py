@@ -296,12 +296,18 @@ _INDEX_HTML = """<!DOCTYPE html>
   }
   header {
     flex: 0 0 auto;
-    padding: 10px 18px;
+    padding: 8px 16px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
     background: #0b1220;
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
   header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
   .badge {
@@ -336,19 +342,24 @@ _INDEX_HTML = """<!DOCTYPE html>
     padding: 11px 13px;
   }
   .card h2 { margin: 0 0 8px; font-size: 14px; color: #f8fafc; }
-  details.card summary {
+  .snmp-sub {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .snmp-sub summary {
     cursor: pointer;
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--muted);
     list-style: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
-  details.card summary::after { content: "▸"; color: var(--muted); font-size: 12px; }
-  details.card[open] summary { margin-bottom: 8px; }
-  details.card[open] summary::after { content: "▾"; }
+  .snmp-sub summary::after { content: "▸"; font-size: 11px; }
+  .snmp-sub[open] summary { margin-bottom: 8px; color: var(--text); }
+  .snmp-sub[open] summary::after { content: "▾"; }
   .field {
     display: grid;
     grid-template-columns: auto 1fr;
@@ -479,8 +490,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     min-height: 0;
     overflow: hidden;
   }
-  .sidebar-col > section:first-child,
-  .sidebar-col > details {
+  .sidebar-col > section:first-child {
     flex: 0 0 auto;
   }
   .content-col {
@@ -564,16 +574,17 @@ _INDEX_HTML = """<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>netmapper</h1>
+  <div class="header-left">
+    <h1>netmapper</h1>
+    <button id="btn-scan" type="button">Start Scan</button>
+    <span id="scan-msg" class="msg" style="margin-top:0;"></span>
+  </div>
   <span id="status-badge" class="badge">idle</span>
 </header>
 <main>
   <div class="sidebar-col">
     <section class="card">
-      <div class="card-head">
-        <h2>Launch Scan</h2>
-        <button id="btn-scan" type="button">Start Scan</button>
-      </div>
+      <h2>Launch Scan</h2>
       <div class="field" title="Seed router or switch hostname/IP to start discovery from">
         <label for="scan-host">Target Host:</label>
         <input id="scan-host" type="text" placeholder="router.example.com" />
@@ -598,7 +609,43 @@ _INDEX_HTML = """<!DOCTYPE html>
           <span>ARP probe</span>
         </label>
       </div>
-      <div id="scan-msg" class="msg"></div>
+      <details class="snmp-sub">
+        <summary><span>SNMP Config</span></summary>
+        <div class="row-2">
+          <div class="field">
+            <label for="cfg-version">SNMP Ver:</label>
+            <select id="cfg-version">
+              <option value="2c">2c</option>
+              <option value="3">3</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cfg-port">Port:</label>
+            <input id="cfg-port" type="number" min="1" max="65535" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="cfg-community">Community:</label>
+          <input id="cfg-community" type="text" placeholder="public" autocomplete="off" />
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="cfg-timeout">Timeout (s):</label>
+            <input id="cfg-timeout" type="number" min="1" step="0.5" />
+          </div>
+          <div class="field">
+            <label for="cfg-walk">Walk Mode:</label>
+            <select id="cfg-walk">
+              <option value="bulk">bulk</option>
+              <option value="next">next</option>
+            </select>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-save-cfg" class="secondary" type="button">Save Config</button>
+          <span id="cfg-msg" class="msg"></span>
+        </div>
+      </details>
     </section>
 
     <section class="card progress-card">
@@ -606,44 +653,6 @@ _INDEX_HTML = """<!DOCTYPE html>
       <div id="devices-grid" class="devices-grid"></div>
       <div id="log-box" class="log-box">Ready.</div>
     </section>
-
-    <details class="card">
-      <summary><span>Basic Config</span></summary>
-      <div class="row-2">
-        <div class="field">
-          <label for="cfg-version">SNMP Ver:</label>
-          <select id="cfg-version">
-            <option value="2c">2c</option>
-            <option value="3">3</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="cfg-port">Port:</label>
-          <input id="cfg-port" type="number" min="1" max="65535" />
-        </div>
-      </div>
-      <div class="field">
-        <label for="cfg-community">Community:</label>
-        <input id="cfg-community" type="text" placeholder="public" autocomplete="off" />
-      </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="cfg-timeout">Timeout (s):</label>
-          <input id="cfg-timeout" type="number" min="1" step="0.5" />
-        </div>
-        <div class="field">
-          <label for="cfg-walk">Walk Mode:</label>
-          <select id="cfg-walk">
-            <option value="bulk">bulk</option>
-            <option value="next">next</option>
-          </select>
-        </div>
-      </div>
-      <div class="actions">
-        <button id="btn-save-cfg" class="secondary" type="button">Save Config</button>
-        <span id="cfg-msg" class="msg"></span>
-      </div>
-    </details>
   </div>
 
   <div class="content-col">

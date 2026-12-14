@@ -564,6 +564,14 @@ def _run_map(args: argparse.Namespace) -> int:
             return
         try:
             live_html_path.parent.mkdir(parents=True, exist_ok=True)
+            live_json_path = live_html_path.with_suffix(".json")
+            tmp_json = live_json_path.with_name(f".{live_json_path.name}.tmp")
+            tmp_json.write_text(
+                format_topology_json(partial_topo, show_community=args.show_community),
+                encoding="utf-8",
+            )
+            os.replace(tmp_json, live_json_path)
+
             tmp_path = live_html_path.with_name(f".{live_html_path.name}.tmp")
             tmp_path.write_text(
                 format_topology_html(partial_topo), encoding="utf-8"

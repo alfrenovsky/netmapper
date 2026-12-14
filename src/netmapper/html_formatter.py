@@ -381,7 +381,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <script id="netmapper-data" type="application/json">__TOPOLOGY_JSON__</script>
 <script>
 (function () {
-  const data = JSON.parse(document.getElementById("netmapper-data").textContent);
+  let data = JSON.parse(document.getElementById("netmapper-data").textContent);
 
   const ROLE_COLORS = {
     router: ["#1d4ed8", "#1e3a8a"],
@@ -394,125 +394,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   const nodesById = new Map();
   const rootIds = [];
-
-  for (const dev of data.devices || []) {
-    const hw = dev.vendor && dev.model
-      ? (dev.model.toLowerCase().startsWith(dev.vendor.toLowerCase()) ? dev.model : dev.vendor + " " + dev.model)
-      : (dev.vendor || dev.model || "");
-    const lines = [dev.device_id];
-    if (hw) lines.push(hw);
-    lines.push(dev.mgmt_ip);
-    lines.push("(" + dev.mac_count + " MACs)");
-    nodesById.set(dev.device_id, {
-      id: dev.device_id,
-      kind: "device",
-      role: dev.role || "device",
-      depth: dev.depth || 0,
-      lines,
-      raw: dev,
-      children: [],
-      parent: null,
-      parentEdgeLabel: ""
-    });
-  }
-
-  for (const seg of data.unmanaged_segments || []) {
-    nodesById.set(seg.segment_id, {
-      id: seg.segment_id,
-      kind: "unmanaged",
-      role: "unmanaged",
-      depth: 0,
-      lines: [seg.segment_id, "(" + seg.members.length + " ports)"],
-      raw: seg,
-      children: [],
-      parent: null,
-      parentEdgeLabel: ""
-    });
-  }
-
-  // Build adjacency and orient BFS tree from seed
-  const adj = new Map();
-  for (const id of nodesById.keys()) adj.set(id, []);
-  for (const lnk of data.links || []) {
-    if (!nodesById.has(lnk.src_device_id) || !nodesById.has(lnk.dst_device_id)) continue;
-    adj.get(lnk.src_device_id).push({
-      peer: lnk.dst_device_id,
-      label: lnk.src_port + " <-> " + lnk.dst_port,
-      method: lnk.method
-    });
-    if (lnk.src_device_id !== lnk.dst_device_id) {
-      adj.get(lnk.dst_device_id).push({
-        peer: lnk.src_device_id,
-        label: lnk.dst_port + " <-> " + lnk.src_port,
-        method: lnk.method
-      });
-    }
-  }
-
-  const visited = new Set();
   const extraEdges = [];
-  const treeEdgeSet = new Set();
-  const seedId = data.seed && data.seed.device_id;
-  const candidateRoots = [];
-  if (seedId && nodesById.has(seedId)) candidateRoots.push(seedId);
-  for (const id of nodesById.keys()) {
-    if (!candidateRoots.includes(id)) candidateRoots.push(id);
-  }
-
-  for (const r of candidateRoots) {
-    if (visited.has(r)) continue;
-    rootIds.push(r);
-    visited.add(r);
-    nodesById.get(r).depth = 0;
-    const q = [r];
-    while (q.length) {
-      const cur = q.shift();
-      const curNode = nodesById.get(cur);
-      for (const edge of adj.get(cur) || []) {
-        const edgeKey = [cur, edge.peer].sort().join("::") + "::" + edge.label;
-        if (!visited.has(edge.peer)) {
-          visited.add(edge.peer);
-          treeEdgeSet.add(edgeKey);
-          const child = nodesById.get(edge.peer);
-          child.parent = cur;
-          child.parentEdgeLabel = edge.label;
-          child.depth = curNode.depth + 1;
-          curNode.children.push(edge.peer);
-          q.push(edge.peer);
-        } else if (!treeEdgeSet.has(edgeKey) && cur < edge.peer) {
-          extraEdges.push({ src: cur, dst: edge.peer, label: edge.label, kind: "loop" });
-        }
-      }
-    }
-  }
-
-  // Attach pinned MAC leaf endpoints
-  const pinnedList = data.pinned_macs || [];
-  pinnedList.forEach((pin, idx) => {
-    if (pin.matched_device_id || !pin.attached_device_id || !nodesById.has(pin.attached_device_id)) return;
-    const pid = "__pin_" + idx;
-    const hw = pin.vendor && pin.model
-      ? (pin.model.toLowerCase().startsWith(pin.vendor.toLowerCase()) ? pin.model : pin.vendor + " " + pin.model)
-      : (pin.vendor || pin.model || "");
-    const lines = [pin.label || pin.mac];
-    if (hw) lines.push(hw);
-    if (pin.label && pin.label !== pin.mac) lines.push(pin.mac);
-    if (pin.ips && pin.ips.length) lines.push(pin.ips.join(", "));
-    if (pin.vlan !== null && pin.vlan !== undefined) lines.push("VLAN " + pin.vlan);
-    const parent = nodesById.get(pin.attached_device_id);
-    nodesById.set(pid, {
-      id: pid,
-      kind: "endpoint",
-      role: "endpoint",
-      depth: parent.depth + 1,
-      lines,
-      raw: pin,
-      children: [],
-      parent: pin.attached_device_id,
-      parentEdgeLabel: pin.attached_port || "-"
-    });
-    parent.children.push(pid);
-  });
 
   // State
   let layoutMode = "tree";
@@ -536,36 +418,172 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const pinnedBar = document.getElementById("pinned-bar");
   const unreachBtn = document.getElementById("btn-unreach");
 
-  const s = data.summary || {};
-  statsEl.textContent =
-    (s.device_count || 0) + " devices · " +
-    (s.link_count || 0) + " links · " +
-    (s.unique_mac_count || 0) + " unique MACs";
-  unreachBtn.textContent = "Unreachable (" + ((data.unreachable || []).length) + ")";
+  function rebuildGraph(newData) {
+    data = newData || {};
+    nodesById.clear();
+    rootIds.length = 0;
+    extraEdges.length = 0;
 
-  if (pinnedList.length) {
-    pinnedBar.classList.remove("hidden");
-    const label = document.createElement("span");
-    label.textContent = "Pinned MACs:";
-    label.style.fontWeight = "600";
-    pinnedBar.appendChild(label);
-    pinnedList.forEach((pin, idx) => {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "pin-chip";
-      chip.textContent = (pin.label || pin.mac) + (pin.attached_device_id ? " (" + pin.attached_device_id + ")" : " (not found)");
-      chip.addEventListener("click", () => {
-        const targetId = pin.matched_device_id || (pin.attached_device_id ? "__pin_" + idx : null);
-        if (targetId && nodesById.has(targetId)) {
-          revealNode(targetId);
-          selectNode(targetId);
-          centerOnNode(targetId);
-        } else {
-          showPinnedInspector(pin);
-        }
+    for (const dev of data.devices || []) {
+      const hw = dev.vendor && dev.model
+        ? (dev.model.toLowerCase().startsWith(dev.vendor.toLowerCase()) ? dev.model : dev.vendor + " " + dev.model)
+        : (dev.vendor || dev.model || "");
+      const lines = [dev.device_id];
+      if (hw) lines.push(hw);
+      lines.push(dev.mgmt_ip);
+      lines.push("(" + dev.mac_count + " MACs)");
+      nodesById.set(dev.device_id, {
+        id: dev.device_id,
+        kind: "device",
+        role: dev.role || "device",
+        depth: dev.depth || 0,
+        lines,
+        raw: dev,
+        children: [],
+        parent: null,
+        parentEdgeLabel: ""
       });
-      pinnedBar.appendChild(chip);
+    }
+
+    for (const seg of data.unmanaged_segments || []) {
+      nodesById.set(seg.segment_id, {
+        id: seg.segment_id,
+        kind: "unmanaged",
+        role: "unmanaged",
+        depth: 0,
+        lines: [seg.segment_id, "(" + seg.members.length + " ports)"],
+        raw: seg,
+        children: [],
+        parent: null,
+        parentEdgeLabel: ""
+      });
+    }
+
+    // Build adjacency and orient BFS tree from seed
+    const adj = new Map();
+    for (const id of nodesById.keys()) adj.set(id, []);
+    for (const lnk of data.links || []) {
+      if (!nodesById.has(lnk.src_device_id) || !nodesById.has(lnk.dst_device_id)) continue;
+      adj.get(lnk.src_device_id).push({
+        peer: lnk.dst_device_id,
+        label: lnk.src_port + " <-> " + lnk.dst_port,
+        method: lnk.method
+      });
+      if (lnk.src_device_id !== lnk.dst_device_id) {
+        adj.get(lnk.dst_device_id).push({
+          peer: lnk.src_device_id,
+          label: lnk.dst_port + " <-> " + lnk.src_port,
+          method: lnk.method
+        });
+      }
+    }
+
+    const visited = new Set();
+    const treeEdgeSet = new Set();
+    const seedId = data.seed && data.seed.device_id;
+    const candidateRoots = [];
+    if (seedId && nodesById.has(seedId)) candidateRoots.push(seedId);
+    for (const id of nodesById.keys()) {
+      if (!candidateRoots.includes(id)) candidateRoots.push(id);
+    }
+
+    for (const r of candidateRoots) {
+      if (visited.has(r)) continue;
+      rootIds.push(r);
+      visited.add(r);
+      nodesById.get(r).depth = 0;
+      const q = [r];
+      while (q.length) {
+        const cur = q.shift();
+        const curNode = nodesById.get(cur);
+        for (const edge of adj.get(cur) || []) {
+          const edgeKey = [cur, edge.peer].sort().join("::") + "::" + edge.label;
+          if (!visited.has(edge.peer)) {
+            visited.add(edge.peer);
+            treeEdgeSet.add(edgeKey);
+            const child = nodesById.get(edge.peer);
+            child.parent = cur;
+            child.parentEdgeLabel = edge.label;
+            child.depth = curNode.depth + 1;
+            curNode.children.push(edge.peer);
+            q.push(edge.peer);
+          } else if (!treeEdgeSet.has(edgeKey) && cur < edge.peer) {
+            extraEdges.push({ src: cur, dst: edge.peer, label: edge.label, kind: "loop" });
+          }
+        }
+      }
+    }
+
+    // Attach pinned MAC leaf endpoints
+    const pinnedList = data.pinned_macs || [];
+    pinnedList.forEach((pin, idx) => {
+      if (pin.matched_device_id || !pin.attached_device_id || !nodesById.has(pin.attached_device_id)) return;
+      const pid = "__pin_" + idx;
+      const hw = pin.vendor && pin.model
+        ? (pin.model.toLowerCase().startsWith(pin.vendor.toLowerCase()) ? pin.model : pin.vendor + " " + pin.model)
+        : (pin.vendor || pin.model || "");
+      const lines = [pin.label || pin.mac];
+      if (hw) lines.push(hw);
+      if (pin.label && pin.label !== pin.mac) lines.push(pin.mac);
+      if (pin.ips && pin.ips.length) lines.push(pin.ips.join(", "));
+      if (pin.vlan !== null && pin.vlan !== undefined) lines.push("VLAN " + pin.vlan);
+      const parent = nodesById.get(pin.attached_device_id);
+      nodesById.set(pid, {
+        id: pid,
+        kind: "endpoint",
+        role: "endpoint",
+        depth: parent.depth + 1,
+        lines,
+        raw: pin,
+        children: [],
+        parent: pin.attached_device_id,
+        parentEdgeLabel: pin.attached_port || "-"
+      });
+      parent.children.push(pid);
     });
+
+    const s = data.summary || {};
+    statsEl.textContent =
+      (s.device_count || 0) + " devices · " +
+      (s.link_count || 0) + " links · " +
+      (s.unique_mac_count || 0) + " unique MACs";
+    unreachBtn.textContent = "Unreachable (" + ((data.unreachable || []).length) + ")";
+
+    pinnedBar.textContent = "";
+    if (pinnedList.length) {
+      pinnedBar.classList.remove("hidden");
+      const label = document.createElement("span");
+      label.textContent = "Pinned MACs:";
+      label.style.fontWeight = "600";
+      pinnedBar.appendChild(label);
+      pinnedList.forEach((pin, idx) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "pin-chip";
+        chip.textContent = (pin.label || pin.mac) + (pin.attached_device_id ? " (" + pin.attached_device_id + ")" : " (not found)");
+        chip.addEventListener("click", () => {
+          const targetId = pin.matched_device_id || (pin.attached_device_id ? "__pin_" + idx : null);
+          if (targetId && nodesById.has(targetId)) {
+            revealNode(targetId);
+            selectNode(targetId);
+            centerOnNode(targetId);
+          } else {
+            showPinnedInspector(pin);
+          }
+        });
+        pinnedBar.appendChild(chip);
+      });
+    } else {
+      pinnedBar.classList.add("hidden");
+    }
+
+    for (const id of Array.from(collapsed)) {
+      if (!nodesById.has(id)) collapsed.delete(id);
+    }
+    if (selectedId && !nodesById.has(selectedId)) {
+      selectedId = null;
+      inspectorEl.classList.add("hidden");
+    }
   }
 
   function countAllDescendants(id) {
@@ -993,7 +1011,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   });
 
   // Search (Pass 1: device/node identity; Pass 2: learned port MACs/IPs if Pass 1 had no hits)
-  searchInput.addEventListener("input", () => {
+  function applySearch() {
     searchQuery = searchInput.value.trim().toLowerCase();
     searchHits.clear();
     autoExpandedForSearch.clear();
@@ -1051,6 +1069,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     } else {
       searchCountEl.textContent = "";
     }
+  }
+
+  searchInput.addEventListener("input", () => {
+    applySearch();
     render();
   });
 
@@ -1082,6 +1104,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     applyTransform();
   }, { passive: false });
 
+  window.addEventListener("message", (ev) => {
+    if (!ev.data || ev.data.type !== "netmapper-update" || !ev.data.data) return;
+    rebuildGraph(ev.data.data);
+    applySearch();
+    if (selectedId && nodesById.has(selectedId) && !inspectorEl.classList.contains("hidden")) {
+      selectNode(selectedId);
+    } else {
+      render();
+    }
+    applyTransform();
+  });
+
+  rebuildGraph(data);
   render();
   fitToView();
 })();

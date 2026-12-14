@@ -773,6 +773,12 @@ let activeSource = null;
 let scanStartMs = 0;
 let devCount = 0;
 let isScanning = false;
+let loadedHtmlFile = null;
+let frameLoaded = false;
+
+topoFrame.addEventListener("load", () => {
+  frameLoaded = !topoFrame.hidden && topoFrame.src !== "about:blank";
+});
 
 function setStatus(state, text) {
   btnScan.className = state || "";
@@ -845,13 +851,40 @@ async function loadFiles(preferredHtml) {
     const found = (data.files || []).find((f) => f.name.endsWith("_topology.html"));
     if (found) htmlFile = found.name;
   }
-  if (htmlFile) {
-    topoFrame.hidden = false;
-    topoFrame.src = "/data/" + encodeURIComponent(htmlFile) + "?t=" + Date.now();
-  } else {
+  if (!htmlFile) {
+    loadedHtmlFile = null;
+    frameLoaded = false;
     topoFrame.hidden = true;
     topoFrame.src = "about:blank";
+    return;
   }
+  const jsonFile = htmlFile.endsWith(".html") ? htmlFile.slice(0, -5) + ".json" : htmlFile + ".json";
+  const hasJson = (data.files || []).some((f) => f.name === jsonFile);
+  if (
+    !topoFrame.hidden &&
+    frameLoaded &&
+    loadedHtmlFile === htmlFile &&
+    hasJson &&
+    topoFrame.contentWindow
+  ) {
+    try {
+      const jRes = await fetch("/data/" + encodeURIComponent(jsonFile) + "?t=" + Date.now());
+      if (jRes.ok) {
+        const topoJson = await jRes.json();
+        topoFrame.contentWindow.postMessage(
+          { type: "netmapper-update", data: topoJson },
+          "*"
+        );
+        return;
+      }
+    } catch (_err) {
+      // Fall through to full iframe reload
+    }
+  }
+  loadedHtmlFile = htmlFile;
+  frameLoaded = false;
+  topoFrame.hidden = false;
+  topoFrame.src = "/data/" + encodeURIComponent(htmlFile) + "?t=" + Date.now();
 }
 
 btnClearData.addEventListener("click", async () => {

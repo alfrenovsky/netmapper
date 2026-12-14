@@ -1234,10 +1234,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     macPopover.classList.remove("hidden");
     positionMacPopover(cx, cy);
   }
-      el.addEventListener("click", () => el.parentElement.classList.toggle("open"));
-    });
-    inspectorEl.classList.remove("hidden");
-  }
 
   // Toolbar bindings
   function setLayoutButton(activeId, mode) {

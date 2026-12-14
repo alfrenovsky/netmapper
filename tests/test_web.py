@@ -127,3 +127,49 @@ def test_web_scan_stream_concurrency_and_file_serving(tmp_path: Path) -> None:
     assert del_res.get_json()["deleted"] == 2
     assert data_dir.is_dir()
     assert list(data_dir.iterdir()) == []
+
+
+def test_web_scan_stop_terminates_running_job(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    env_file = tmp_path / "project.env"
+    env_file.write_text("NETMAPPER_HOST=rtr.example.com\n", encoding="utf-8")
+
+    started = threading.Event()
+    terminated = threading.Event()
+
+    class FakeProc:
+        def __init__(self, _cmd: list[str]) -> None:
+            self.stderr = io.StringIO("Scanning rtr.example.com...\n")
+
+        def terminate(self) -> None:
+            terminated.set()
+
+        def wait(self) -> int:
+            started.set()
+            terminated.wait(timeout=2.0)
+            return -15
+
+    app = create_app(
+        data_dir=data_dir,
+        env_file=env_file,
+        popen_factory=FakeProc,
+    )
+    client = app.test_client()
+
+    # Stopping when idle returns 409
+    assert client.post("/api/scan/stop").status_code == 409
+
+    start_res = client.post("/api/scan", json={})
+    assert start_res.status_code == 202
+    job_id = start_res.get_json()["job_id"]
+    assert started.wait(timeout=2.0)
+
+    stop_res = client.post("/api/scan/stop")
+    assert stop_res.status_code == 200
+    assert stop_res.get_json()["status"] == "stopping"
+    assert terminated.is_set()
+
+    stream_res = client.get(f"/api/scan/{job_id}/stream")
+    assert stream_res.status_code == 200
+    body = stream_res.get_data(as_text=True)
+    assert '"status": "stopped"' in body

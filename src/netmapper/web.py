@@ -121,8 +121,10 @@ class ScanJob:
     job_id: str
     cmd: list[str]
     started_at: float = field(default_factory=time.time)
-    status: str = "running"  # "running" | "done" | "error"
+    status: str = "running"  # "running" | "done" | "error" | "stopped"
     exit_code: int | None = None
+    stop_requested: bool = False
+    proc: Any = field(default=None, repr=False)
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     devices: list[dict[str, str]] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
@@ -200,6 +202,22 @@ class ScanManager:
         thread.start()
         return job
 
+    def stop_scan(self) -> ScanJob | None:
+        job = self.active_job()
+        if job is None or job.status != "running":
+            return None
+        with job.cond:
+            job.stop_requested = True
+            proc = job.proc
+        if proc is not None:
+            terminate = getattr(proc, "terminate", None)
+            if callable(terminate):
+                try:
+                    terminate()
+                except OSError:
+                    pass
+        return job
+
     def _run_job(self, job: ScanJob) -> None:
         try:
             proc = self._popen_factory(job.cmd)
@@ -209,6 +227,17 @@ class ScanManager:
             job.push("log", {"line": f"Failed to start netmapper: {exc}"})
             job.push("done", {"status": "error", "exit_code": 1, "outputs": []})
             return
+
+        with job.cond:
+            job.proc = proc
+            should_stop = job.stop_requested
+        if should_stop:
+            terminate = getattr(proc, "terminate", None)
+            if callable(terminate):
+                try:
+                    terminate()
+                except OSError:
+                    pass
 
         if proc.stderr is not None:
             for raw_line in proc.stderr:
@@ -237,8 +266,11 @@ class ScanManager:
                 job.push("log", {"line": line})
 
         rc = proc.wait()
+        with job.cond:
+            job.proc = None
+            stopped = job.stop_requested
         job.exit_code = rc
-        job.status = "done" if rc == 0 else "error"
+        job.status = "stopped" if stopped else ("done" if rc == 0 else "error")
         job.push(
             "done",
             {
@@ -731,6 +763,7 @@ _INDEX_HTML = """<!DOCTYPE html>
 </main>
 <script>
 const btnScan = document.getElementById("btn-scan");
+const btnClearData = document.getElementById("btn-clear-data");
 const scanMsg = document.getElementById("scan-msg");
 const devCountEl = document.getElementById("dev-count");
 const logBox = document.getElementById("log-box");
@@ -739,13 +772,22 @@ const topoFrame = document.getElementById("topo-frame");
 let activeSource = null;
 let scanStartMs = 0;
 let devCount = 0;
+let isScanning = false;
 
 function setStatus(state, text) {
   btnScan.className = state || "";
   if (state === "running") {
+    isScanning = true;
+    btnClearData.textContent = "STOP";
+    btnClearData.title = "Stop the running scan";
+    btnClearData.disabled = false;
     btnScan.disabled = true;
     btnScan.textContent = text || "Scanning...";
   } else {
+    isScanning = false;
+    btnClearData.textContent = "RESET";
+    btnClearData.title = "Delete all generated topology and device files";
+    btnClearData.disabled = false;
     btnScan.disabled = false;
     btnScan.textContent = "Start Scan";
   }
@@ -812,7 +854,18 @@ async function loadFiles(preferredHtml) {
   }
 }
 
-document.getElementById("btn-clear-data").addEventListener("click", async () => {
+btnClearData.addEventListener("click", async () => {
+  if (isScanning) {
+    btnClearData.disabled = true;
+    scanMsg.textContent = "Stopping scan...";
+    const res = await fetch("/api/scan/stop", { method: "POST" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      btnClearData.disabled = false;
+      scanMsg.textContent = data.error || "Could not stop scan.";
+    }
+    return;
+  }
   if (!confirm("Delete all generated topology and device files?")) return;
   const res = await fetch("/api/files", { method: "DELETE" });
   const data = await res.json();
@@ -854,8 +907,14 @@ function connectStream(jobId) {
     const d = JSON.parse(ev.data);
     activeSource.close();
     activeSource = null;
-    btnScan.disabled = false;
-    setStatus(d.status, d.status === "done" ? "done" : "error (" + d.exit_code + ")");
+    if (d.status === "done") {
+      setStatus("done", "done");
+    } else if (d.status === "stopped") {
+      setStatus("", "idle");
+      scanMsg.textContent = "Scan stopped.";
+    } else {
+      setStatus("error", "error (" + d.exit_code + ")");
+    }
     const htmlOut = (d.outputs || []).find((n) => n.endsWith(".html"));
     loadFiles(htmlOut);
   });
@@ -982,6 +1041,13 @@ def create_app(
         except RuntimeError as exc:
             return jsonify({"error": str(exc)}), 409
         return jsonify({"job_id": job.job_id}), 202
+
+    @app.post("/api/scan/stop")
+    def stop_scan() -> tuple[Response, int] | Response:
+        job = manager.stop_scan()
+        if job is None:
+            return jsonify({"error": "No scan is currently running"}), 409
+        return jsonify({"status": "stopping", "job_id": job.job_id})
 
     @app.get("/api/scan/<job_id>/stream")
     def stream_scan(job_id: str) -> Response | tuple[Response, int]:

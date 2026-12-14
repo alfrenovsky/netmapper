@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -1096,7 +1098,26 @@ loadConfig();
 loadFiles();
 
 window.addEventListener("message", async (ev) => {
-  if (!ev.data || ev.data.type !== "netmapper-retry-unreachable") return;
+  if (!ev.data) return;
+  if (ev.data.type === "netmapper-rdns-request") {
+    const ips = (ev.data.ips || []).filter(Boolean);
+    if (!ips.length) return;
+    const hostnames = {};
+    await Promise.all(ips.map(async (ip) => {
+      try {
+        const res = await fetch("/api/rdns?ip=" + encodeURIComponent(ip));
+        if (res.ok) {
+          const d = await res.json();
+          if (d.hostname) hostnames[ip] = d.hostname;
+        }
+      } catch (_err) {}
+    }));
+    if (topoFrame.contentWindow) {
+      topoFrame.contentWindow.postMessage({ type: "netmapper-rdns-response", hostnames }, "*");
+    }
+    return;
+  }
+  if (ev.data.type !== "netmapper-retry-unreachable") return;
   if (isScanning) {
     scanMsg.textContent = "Wait for active scan to finish before retrying.";
     return;
@@ -1169,6 +1190,8 @@ def create_app(
 
     app = Flask(__name__)
     app.config["SCAN_MANAGER"] = manager
+    rdns_lock = threading.Lock()
+    rdns_cache: dict[str, str | None] = {}
 
     @app.get("/")
     def index() -> str:
@@ -1198,6 +1221,25 @@ def create_app(
         except RuntimeError as exc:
             return jsonify({"error": str(exc)}), 409
         return jsonify({"job_id": job.job_id}), 202
+
+    @app.get("/api/rdns")
+    def rdns_lookup() -> tuple[Response, int] | Response:
+        raw_ip = (request.args.get("ip") or "").strip()
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            return jsonify({"error": "Invalid IP address"}), 400
+        ip_str = str(ip_obj)
+        with rdns_lock:
+            if ip_str in rdns_cache:
+                return jsonify({"ip": ip_str, "hostname": rdns_cache[ip_str]})
+        try:
+            hostname, _, _ = socket.gethostbyaddr(ip_str)
+        except OSError:
+            hostname = None
+        with rdns_lock:
+            rdns_cache[ip_str] = hostname
+        return jsonify({"ip": ip_str, "hostname": hostname})
 
     @app.post("/api/scan/stop")
     def stop_scan() -> tuple[Response, int] | Response:

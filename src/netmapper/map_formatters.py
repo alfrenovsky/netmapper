@@ -12,7 +12,7 @@ from netmapper.discovery import natural_sort_key
 from netmapper.formatters import _render_grid, _single_line
 from netmapper.html_formatter import format_topology_html
 from netmapper.topology import CrawledDevice, PinnedMac, TopologyMap
-from netmapper.vendors import format_vendor_model
+from netmapper.vendors import format_vendor_model, lookup_mac_vendor
 
 SUPPORTED_GRAPHVIZ_FORMATS: frozenset[str] = frozenset({"svg", "pdf"})
 SUPPORTED_DOT_LAYOUTS: tuple[str, ...] = ("dot", "twopi", "circo", "sfdp")
@@ -250,14 +250,18 @@ def format_topology_table(
     show_community: bool = False,
 ) -> str:
     """Render topology devices, links, ASCII tree, and unreachable neighbors."""
-    total_unique_macs = len(
-        {
-            entry.mac
-            for dev in topo.devices
-            for port in dev.discovery.ports
-            for entry in port.entries
-        }
-    )
+    unique_macs = {
+        entry.mac
+        for dev in topo.devices
+        for port in dev.discovery.ports
+        for entry in port.entries
+    }
+    total_unique_macs = len(unique_macs)
+    mac_vendors: dict[str, str] = {}
+    for mac in sorted(unique_macs):
+        vendor = lookup_mac_vendor(mac)
+        if vendor:
+            mac_vendors[mac] = vendor
     summary_lines = [
         f"Seed               : {topo.seed_host} ({topo.seed_device_id})",
         f"Devices            : {len(topo.devices)}",
@@ -381,14 +385,18 @@ def format_topology_json(
     show_community: bool = False,
 ) -> str:
     """Render full multi-device topology and per-port MAC tables as JSON."""
-    total_unique_macs = len(
-        {
-            entry.mac
-            for dev in topo.devices
-            for port in dev.discovery.ports
-            for entry in port.entries
-        }
-    )
+    unique_macs = {
+        entry.mac
+        for dev in topo.devices
+        for port in dev.discovery.ports
+        for entry in port.entries
+    }
+    total_unique_macs = len(unique_macs)
+    mac_vendors: dict[str, str] = {}
+    for mac in sorted(unique_macs):
+        vendor = lookup_mac_vendor(mac)
+        if vendor:
+            mac_vendors[mac] = vendor
     payload = {
         "seed": {
             "host": topo.seed_host,
@@ -401,6 +409,7 @@ def format_topology_json(
             "unreachable_count": len(topo.unreachable),
             "unique_mac_count": total_unique_macs,
         },
+        "mac_vendors": mac_vendors,
         "devices": [
             {
                 "device_id": dev.device_id,

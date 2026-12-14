@@ -357,10 +357,56 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     display: flex;
     justify-content: space-between;
     gap: 8px;
-    padding: 2px 0;
+    padding: 3px 4px;
     border-bottom: 1px dashed #f1f5f9;
+    cursor: pointer;
+    border-radius: 3px;
   }
+  .mac-row:hover { background: #f1f5f9; }
   .mac-row:last-child { border-bottom: none; }
+  .mac-detail {
+    margin: 2px 0 6px;
+    padding: 6px 8px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+  }
+  .mac-detail-grid {
+    display: grid;
+    grid-template-columns: 70px 1fr;
+    gap: 2px 8px;
+  }
+  .mac-detail-k { color: var(--muted); font-weight: 600; }
+  .mac-detail-v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  .mac-jump-btn {
+    margin-top: 6px;
+    border: 1px solid var(--accent);
+    background: #eff6ff;
+    color: var(--accent);
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mac-jump-btn:hover { background: #dbeafe; }
+  .mac-popover {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    background: #0f172a;
+    color: #f8fafc;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 11px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.3);
+    max-width: 300px;
+  }
+  .mac-popover.hidden { display: none; }
+  .mac-popover .mac-detail-k { color: #94a3b8; }
+  .mac-popover .mac-detail-v { color: #f8fafc; }
 </style>
 </head>
 <body>
@@ -414,6 +460,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </aside>
   </div>
 </div>
+<div id="mac-popover" class="mac-popover hidden"></div>
 
 <script id="netmapper-data" type="application/json">__TOPOLOGY_JSON__</script>
 <script>
@@ -432,6 +479,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const nodesById = new Map();
   const rootIds = [];
   const extraEdges = [];
+  const macInfoByMac = new Map();
+  const ipToHostname = new Map();
+  const rdnsCache = new Map();
+  const rdnsPending = new Set();
+  const macPopover = document.getElementById("mac-popover");
+  let hoveredMacRow = null;
 
   // State
   let layoutMode = "tree";
@@ -462,8 +515,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     nodesById.clear();
     rootIds.length = 0;
     extraEdges.length = 0;
+    macInfoByMac.clear();
+    ipToHostname.clear();
 
     for (const dev of data.devices || []) {
+      if (dev.chassis_mac) {
+        macInfoByMac.set(dev.chassis_mac, { hostname: dev.device_id, vendor: dev.vendor, model: dev.model, nodeId: dev.device_id });
+      }
+      for (const p of dev.ports || []) {
+        if (p.phys_address && !macInfoByMac.has(p.phys_address)) {
+          macInfoByMac.set(p.phys_address, { hostname: dev.device_id, vendor: dev.vendor, model: dev.model, nodeId: dev.device_id });
+        }
+      }
+      for (const ip of dev.all_ips || []) {
+        if (!ipToHostname.has(ip)) ipToHostname.set(ip, { hostname: dev.device_id, nodeId: dev.device_id });
+      }
       const hw = dev.vendor && dev.model
         ? (dev.model.toLowerCase().startsWith(dev.vendor.toLowerCase()) ? dev.model : dev.vendor + " " + dev.model)
         : (dev.vendor || dev.model || "");
@@ -580,6 +646,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       });
       parent.children.push(pid);
     });
+
+    for (const u of data.unreachable || []) {
+      if (u.mac && u.name && !macInfoByMac.has(u.mac)) {
+        macInfoByMac.set(u.mac, { hostname: u.name, vendor: null, model: null, nodeId: null });
+      }
+      if (u.host && u.name && !ipToHostname.has(u.host)) {
+        ipToHostname.set(u.host, { hostname: u.name, nodeId: null });
+      }
+    }
 
     const s = data.summary || {};
     statsEl.textContent =
@@ -1026,9 +1101,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     htmlStr += '<div class="section-title">Ports (' + ports.length + ')</div>';
     for (const port of ports) {
       const alias = port.alias ? " · " + port.alias : "";
-      const entriesHtml = (port.entries || []).slice(0, 200).map((e) =>
-        '<div class="mac-row"><span>' + escHtml(e.mac) + '</span><span>' + escHtml((e.ips || []).join(", ") || (e.vlan ? "VLAN " + e.vlan : "")) + '</span></div>'
-      ).join("");
+      const entriesHtml = (port.entries || []).slice(0, 200).map((e) => {
+        const ipsStr = (e.ips || []).join(",");
+        return '<div class="mac-row" data-mac="' + escHtml(e.mac) + '" data-ips="' + escHtml(ipsStr) +
+          '" data-vlan="' + escHtml(e.vlan !== null && e.vlan !== undefined ? String(e.vlan) : "") +
+          '" data-source="' + escHtml(e.source || "") + '"><span>' + escHtml(e.mac) + '</span><span>' +
+          escHtml((e.ips || []).join(", ") || (e.vlan ? "VLAN " + e.vlan : "")) + '</span></div>';
+      }).join("");
       const more = (port.entries || []).length > 200 ? '<div class="mac-row"><span>... +' + (port.entries.length - 200) + ' more</span></div>' : "";
       htmlStr +=
         '<div class="port-card">' +
@@ -1038,6 +1117,120 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     inspectorBody.innerHTML = htmlStr;
     inspectorBody.querySelectorAll(".port-summary").forEach((el) => {
+      el.addEventListener("click", () => el.parentElement.classList.toggle("open"));
+    });
+    inspectorBody.querySelectorAll(".mac-row[data-mac]").forEach((row) => {
+      row.addEventListener("mouseenter", (ev) => {
+        hoveredMacRow = row;
+        requestRdnsForRow(row);
+        showMacPopover(row, ev.clientX, ev.clientY);
+      });
+      row.addEventListener("mousemove", (ev) => {
+        if (hoveredMacRow === row) positionMacPopover(ev.clientX, ev.clientY);
+      });
+      row.addEventListener("mouseleave", () => {
+        if (hoveredMacRow === row) {
+          hoveredMacRow = null;
+          macPopover.classList.add("hidden");
+        }
+      });
+      row.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        requestRdnsForRow(row);
+        const next = row.nextElementSibling;
+        if (next && next.classList.contains("mac-detail")) {
+          next.remove();
+          return;
+        }
+        const detail = document.createElement("div");
+        detail.className = "mac-detail";
+        detail.dataset.mac = row.dataset.mac;
+        detail.dataset.ips = row.dataset.ips;
+        detail.dataset.vlan = row.dataset.vlan;
+        detail.dataset.source = row.dataset.source;
+        populateMacDetailEl(detail, true);
+        row.insertAdjacentElement("afterend", detail);
+      });
+    });
+    inspectorEl.classList.remove("hidden");
+  }
+
+  function resolveMacInfo(mac, ipsCsv) {
+    const ips = ipsCsv ? ipsCsv.split(",").filter(Boolean) : [];
+    const macInfo = macInfoByMac.get(mac) || {};
+    const vendor = (data.mac_vendors || {})[mac] || macInfo.vendor || "-";
+    let hostname = macInfo.hostname || null;
+    let nodeId = macInfo.nodeId || null;
+    for (const ip of ips) {
+      const ipInfo = ipToHostname.get(ip);
+      if (ipInfo) {
+        if (!hostname && ipInfo.hostname) hostname = ipInfo.hostname;
+        if (!nodeId && ipInfo.nodeId) nodeId = ipInfo.nodeId;
+      }
+      if (!hostname && rdnsCache.has(ip) && rdnsCache.get(ip)) {
+        hostname = rdnsCache.get(ip);
+      }
+    }
+    return { mac, ips, vendor, hostname: hostname || "-", nodeId };
+  }
+
+  function requestRdnsForRow(row) {
+    if (window.parent === window) return;
+    const ips = (row.dataset.ips || "").split(",").filter(Boolean);
+    const missing = ips.filter((ip) => !ipToHostname.has(ip) && !rdnsCache.has(ip) && !rdnsPending.has(ip));
+    if (!missing.length) return;
+    for (const ip of missing) rdnsPending.add(ip);
+    window.parent.postMessage({ type: "netmapper-rdns-request", ips: missing }, "*");
+  }
+
+  function populateMacDetailEl(el, includeJump) {
+    const info = resolveMacInfo(el.dataset.mac || "", el.dataset.ips || "");
+    const vlan = el.dataset.vlan;
+    const source = el.dataset.source;
+    let htmlStr =
+      '<div class="mac-detail-grid">' +
+      '<div class="mac-detail-k">MAC</div><div class="mac-detail-v">' + escHtml(info.mac) + '</div>' +
+      '<div class="mac-detail-k">Vendor</div><div class="mac-detail-v">' + escHtml(info.vendor) + '</div>' +
+      '<div class="mac-detail-k">IP(s)</div><div class="mac-detail-v">' + escHtml(info.ips.join(", ") || "-") + '</div>' +
+      '<div class="mac-detail-k">Hostname</div><div class="mac-detail-v">' + escHtml(info.hostname) + '</div>';
+    if (vlan) htmlStr += '<div class="mac-detail-k">VLAN</div><div class="mac-detail-v">' + escHtml(vlan) + '</div>';
+    if (source) htmlStr += '<div class="mac-detail-k">Source</div><div class="mac-detail-v">' + escHtml(source) + '</div>';
+    htmlStr += '</div>';
+    if (includeJump && info.nodeId && nodesById.has(info.nodeId)) {
+      htmlStr += '<button type="button" class="mac-jump-btn">Jump to ' + escHtml(info.nodeId) + '</button>';
+    }
+    el.innerHTML = htmlStr;
+    if (includeJump && info.nodeId && nodesById.has(info.nodeId)) {
+      const btn = el.querySelector(".mac-jump-btn");
+      if (btn) {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          revealNode(info.nodeId);
+          selectNode(info.nodeId);
+          centerOnNode(info.nodeId);
+        });
+      }
+    }
+  }
+
+  function positionMacPopover(cx, cy) {
+    const pad = 12;
+    const rect = macPopover.getBoundingClientRect();
+    const left = Math.max(8, Math.min(cx - rect.width - pad, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(cy + pad, window.innerHeight - rect.height - 8));
+    macPopover.style.left = left + "px";
+    macPopover.style.top = top + "px";
+  }
+
+  function showMacPopover(row, cx, cy) {
+    macPopover.dataset.mac = row.dataset.mac || "";
+    macPopover.dataset.ips = row.dataset.ips || "";
+    macPopover.dataset.vlan = row.dataset.vlan || "";
+    macPopover.dataset.source = row.dataset.source || "";
+    populateMacDetailEl(macPopover, false);
+    macPopover.classList.remove("hidden");
+    positionMacPopover(cx, cy);
+  }
       el.addEventListener("click", () => el.parentElement.classList.toggle("open"));
     });
     inspectorEl.classList.remove("hidden");
@@ -1276,6 +1469,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       for (const t of ev.data.targets || []) scanningTargets.add(t);
       render();
       applyTransform();
+      return;
+    }
+    if (ev.data.type === "netmapper-rdns-response") {
+      const map = ev.data.hostnames || {};
+      for (const [ip, host] of Object.entries(map)) {
+        rdnsPending.delete(ip);
+        rdnsCache.set(ip, host || null);
+      }
+      if (!macPopover.classList.contains("hidden")) {
+        populateMacDetailEl(macPopover, false);
+      }
+      inspectorBody.querySelectorAll(".mac-detail").forEach((el) => populateMacDetailEl(el, true));
       return;
     }
     if (ev.data.type === "netmapper-retry-result") {

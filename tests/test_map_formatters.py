@@ -428,6 +428,8 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "collapseApsActive" in rendered
     assert "function roleIconSvg(role)" in rendered
     assert 'e.label.split(" <-> ")' in rendered
+    assert "mac-popover" in rendered
+    assert "mac_vendors" in parsed
 
 
 def test_show_community_in_table_and_json() -> None:

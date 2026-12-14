@@ -302,3 +302,32 @@ def test_web_retry_unreachable_recovers_device(tmp_path: Path) -> None:
     assert len(topo["links"]) == 1
     assert topo["unreachable"] == []
     assert "SW-Edge" in (data_dir / "rtr.example.com_topology.html").read_text(encoding="utf-8")
+
+
+def test_web_rdns_lookup(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import socket
+
+    data_dir = tmp_path / "data"
+    env_file = tmp_path / "project.env"
+    app = create_app(data_dir=data_dir, env_file=env_file)
+    client = app.test_client()
+
+    assert client.get("/api/rdns?ip=not-an-ip").status_code == 400
+
+    calls = 0
+
+    def fake_gethostbyaddr(ip: str):
+        nonlocal calls
+        calls += 1
+        return ("pc-lab.example.com", [], [ip])
+
+    monkeypatch.setattr(socket, "gethostbyaddr", fake_gethostbyaddr)
+    r1 = client.get("/api/rdns?ip=10.0.0.50")
+    assert r1.status_code == 200
+    assert r1.get_json() == {"ip": "10.0.0.50", "hostname": "pc-lab.example.com"}
+
+    # Cached on second call
+    r2 = client.get("/api/rdns?ip=10.0.0.50")
+    assert r2.status_code == 200
+    assert r2.get_json() == {"ip": "10.0.0.50", "hostname": "pc-lab.example.com"}
+    assert calls == 1

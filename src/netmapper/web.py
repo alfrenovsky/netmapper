@@ -409,6 +409,60 @@ _INDEX_HTML = """<!DOCTYPE html>
   }
   #scan-workers { width: 34px; }
   #scan-depth { width: 42px; }
+  #cfg-version { width: 48px; }
+  #cfg-port { width: 56px; text-align: center; }
+  #cfg-timeout { width: 42px; text-align: center; }
+  #cfg-walk { width: 62px; }
+  .snmp-row1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .snmp-row1 .num-pair {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .snmp-row1 label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .snmp-row1 input, .snmp-row1 select {
+    padding: 4px 5px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0f172a;
+    color: var(--text);
+    font-size: 12px;
+  }
+  .snmp-row2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .snmp-row2 .comm-pair {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .snmp-row2 .walk-pair {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+  }
+  .snmp-row2 label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .snmp-row2 input, .snmp-row2 select {
+    padding: 4px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0f172a;
+    color: var(--text);
+    font-size: 12px;
+  }
+  .snmp-row2 input { width: 100%; min-width: 0; }
   .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .row-2 .field { grid-template-columns: auto 1fr; }
   .switches-row {
@@ -611,30 +665,30 @@ _INDEX_HTML = """<!DOCTYPE html>
       </div>
       <details class="snmp-sub">
         <summary><span>SNMP Config</span></summary>
-        <div class="row-2">
-          <div class="field">
-            <label for="cfg-version">SNMP Ver:</label>
+        <div class="snmp-row1">
+          <div class="num-pair">
+            <label for="cfg-version">Ver:</label>
             <select id="cfg-version">
               <option value="2c">2c</option>
               <option value="3">3</option>
             </select>
           </div>
-          <div class="field">
+          <div class="num-pair">
             <label for="cfg-port">Port:</label>
             <input id="cfg-port" type="number" min="1" max="65535" />
           </div>
-        </div>
-        <div class="field">
-          <label for="cfg-community">Community:</label>
-          <input id="cfg-community" type="text" placeholder="public" autocomplete="off" />
-        </div>
-        <div class="row-2">
-          <div class="field">
-            <label for="cfg-timeout">Timeout (s):</label>
+          <div class="num-pair">
+            <label for="cfg-timeout">Timeout:</label>
             <input id="cfg-timeout" type="number" min="1" step="0.5" />
           </div>
-          <div class="field">
-            <label for="cfg-walk">Walk Mode:</label>
+        </div>
+        <div class="snmp-row2">
+          <div class="comm-pair">
+            <label for="cfg-community">Community:</label>
+            <input id="cfg-community" type="text" placeholder="public" autocomplete="off" />
+          </div>
+          <div class="walk-pair">
+            <label for="cfg-walk">Walk:</label>
             <select id="cfg-walk">
               <option value="bulk">bulk</option>
               <option value="next">next</option>

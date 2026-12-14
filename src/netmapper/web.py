@@ -321,7 +321,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     width: 100%;
     padding: 12px;
     display: grid;
-    grid-template-columns: 380px 1fr;
+    grid-template-columns: 320px 1fr;
     gap: 12px;
     overflow: hidden;
   }
@@ -475,19 +475,32 @@ _INDEX_HTML = """<!DOCTYPE html>
   .sidebar-col {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     min-height: 0;
-    overflow-y: auto;
-    padding-right: 2px;
+    overflow: hidden;
+  }
+  .sidebar-col > section:first-child,
+  .sidebar-col > details {
+    flex: 0 0 auto;
   }
   .content-col {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     min-height: 0;
     overflow: hidden;
   }
-  .progress-card { flex: 0 0 auto; }
+  .progress-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .progress-card .log-box {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 70px;
+  }
   .results-card {
     flex: 1 1 auto;
     min-height: 0;
@@ -557,7 +570,10 @@ _INDEX_HTML = """<!DOCTYPE html>
 <main>
   <div class="sidebar-col">
     <section class="card">
-      <h2>Launch Scan</h2>
+      <div class="card-head">
+        <h2>Launch Scan</h2>
+        <button id="btn-scan" type="button">Start Scan</button>
+      </div>
       <div class="field" title="Seed router or switch hostname/IP to start discovery from">
         <label for="scan-host">Target Host:</label>
         <input id="scan-host" type="text" placeholder="router.example.com" />
@@ -582,10 +598,7 @@ _INDEX_HTML = """<!DOCTYPE html>
           <span>ARP probe</span>
         </label>
       </div>
-      <div class="actions">
-        <button id="btn-scan" type="button">Start Scan</button>
-        <span id="scan-msg" class="msg"></span>
-      </div>
+      <div id="scan-msg" class="msg"></div>
     </section>
 
     <section class="card progress-card">
@@ -596,10 +609,6 @@ _INDEX_HTML = """<!DOCTYPE html>
 
     <details class="card">
       <summary><span>Basic Config</span></summary>
-      <div class="field">
-        <label for="cfg-host">Host:</label>
-        <input id="cfg-host" type="text" />
-      </div>
       <div class="row-2">
         <div class="field">
           <label for="cfg-version">SNMP Ver:</label>
@@ -681,7 +690,6 @@ function addDeviceChip(dev) {
 async function loadConfig() {
   const res = await fetch("/api/config");
   const cfg = await res.json();
-  document.getElementById("cfg-host").value = cfg.NETMAPPER_HOST || "";
   document.getElementById("cfg-version").value = cfg.NETMAPPER_SNMP_VERSION || "2c";
   document.getElementById("cfg-port").value = cfg.NETMAPPER_SNMP_PORT || "161";
   document.getElementById("cfg-timeout").value = cfg.NETMAPPER_SNMP_TIMEOUT || "3";
@@ -759,7 +767,7 @@ function connectStream(jobId) {
 document.getElementById("btn-save-cfg").addEventListener("click", async () => {
   const msgEl = document.getElementById("cfg-msg");
   const payload = {
-    NETMAPPER_HOST: document.getElementById("cfg-host").value,
+    NETMAPPER_HOST: document.getElementById("scan-host").value,
     NETMAPPER_SNMP_VERSION: document.getElementById("cfg-version").value,
     NETMAPPER_SNMP_PORT: document.getElementById("cfg-port").value,
     NETMAPPER_SNMP_COMMUNITY: document.getElementById("cfg-community").value,

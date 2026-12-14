@@ -664,7 +664,7 @@ _INDEX_HTML = """<!DOCTYPE html>
         </label>
       </div>
       <details class="snmp-sub">
-        <summary><span>SNMP Config</span></summary>
+        <summary><span>SNMP Config</span><span id="cfg-msg" class="msg" style="margin:0; font-weight:400;"></span></summary>
         <div class="snmp-row1">
           <div class="num-pair">
             <label for="cfg-version">Ver:</label>
@@ -694,10 +694,6 @@ _INDEX_HTML = """<!DOCTYPE html>
               <option value="next">next</option>
             </select>
           </div>
-        </div>
-        <div class="actions">
-          <button id="btn-save-cfg" class="secondary" type="button">Save Config</button>
-          <span id="cfg-msg" class="msg"></span>
         </div>
       </details>
     </section>
@@ -827,7 +823,8 @@ function connectStream(jobId) {
   });
 }
 
-document.getElementById("btn-save-cfg").addEventListener("click", async () => {
+let saveTimer = null;
+async function saveConfigNow() {
   const msgEl = document.getElementById("cfg-msg");
   const payload = {
     NETMAPPER_HOST: document.getElementById("scan-host").value,
@@ -842,15 +839,24 @@ document.getElementById("btn-save-cfg").addEventListener("click", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  if (res.ok) {
-    msgEl.textContent = "Config saved.";
-    loadConfig();
-  } else {
-    msgEl.textContent = "Failed to save config.";
+  msgEl.textContent = res.ok ? "Saved" : "Save failed";
+  if (res.ok) setTimeout(() => { if (msgEl.textContent === "Saved") msgEl.textContent = ""; }, 1800);
+}
+
+for (const id of ["scan-host", "cfg-version", "cfg-port", "cfg-community", "cfg-timeout", "cfg-walk"]) {
+  const el = document.getElementById(id);
+  el.addEventListener("change", saveConfigNow);
+  if (el.tagName === "INPUT") {
+    el.addEventListener("input", () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveConfigNow, 450);
+    });
   }
-});
+}
 
 btnScan.addEventListener("click", async () => {
+  clearTimeout(saveTimer);
+  await saveConfigNow();
   scanMsg.textContent = "";
   devicesGrid.innerHTML = "";
   devCountEl.textContent = "0";

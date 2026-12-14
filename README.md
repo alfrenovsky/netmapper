@@ -161,6 +161,14 @@ By default, `netmapper map` dumps the output directly inside `/app/data` (host `
 ./netmapper.sh set-community --unreachable-only --apply
 ```
 
+### Web UI (`docker compose up web`)
+
+Start the Flask web dashboard to edit basic `project.env` settings, launch scans, watch discovered devices stream in real time, and view/download topology maps at `http://localhost:5000`:
+
+```bash
+docker compose up web
+```
+
 ### Direct `docker compose` Equivalents
 
 ```bash

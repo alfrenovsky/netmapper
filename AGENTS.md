@@ -29,9 +29,10 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 - **Concurrent Neighbor Crawler**: Starts from `NETMAPPER_HOST` (plus `--seed`), polls `LLDP-MIB`, `CISCO-CDP-MIB`, and `MIKROTIK-MIB::mtxrNeighborTable` (skipped on SwOS `.1.3.6.1.4.1.14988.2`), automatically probes unvisited network-vendor OUI ARP IPs (disable with `--no-probe-arp`, or probe all ARP IPs with `--probe-arp`), and feeds ARP-discovered devices back into the crawl frontier via `ThreadPoolExecutor` (default `--workers 4`), automatically re-probes timed-out neighbors and retries responsive ones at reduced concurrency (`min(2, workers)`) and smaller bulk-walk `max_repetitions`, deduplicates multi-homed devices by MAC/IP, and globally enriches L2-only switches with ARP IPs.
 - **Link Inference & Vendor/MAC Pinning**: Infers physical point-to-point links via LLDP/CDP and FDB direct-hop analysis (`_is_strictly_between` removes transitive shortcuts when an inline switch sits between two endpoints), detects 3+ port shared unmanaged switch segments, attributes unreachable neighbors to the most-specific downstream switch port, resolves vendor/model via `src/netmapper/vendors.py` (SNMP `sysObjectID` PEN, `sysDescr` model parsing, offline `ieee-data` OUI tables), and places repeatable `--mac MAC[=LABEL]` endpoints onto their most-specific leaf access port or unmanaged segment (`locate_pinned_macs`).
 
-### Output Formatters & CLI (`src/netmapper/formatters.py`, `src/netmapper/map_formatters.py`, `src/netmapper/cli.py`)
+### Output Formatters & CLI (`src/netmapper/formatters.py`, `src/netmapper/map_formatters.py`, `src/netmapper/cli.py`, `src/netmapper/web.py`)
 - Entrypoint `netmapper map` supports `--format {table,json,mermaid,dot,html,svg,pdf,all}`, `--layout {dot,twopi,circo,sfdp,all}` (default `dot` hierarchical `rankdir=LR`), repeatable `--mac MAC[=LABEL]`, `--max-depth` (default unlimited), `--max-devices`, `--workers`, `--seed`, `--probe-arp`, `--no-probe-arp`, `--probe-arp-vendor`, `--switches-only`, `--show-community`, `--include-self`, `--save-per-device`, `--data-dir`, `--no-save`, `-o/--output`, and `--debug`, dumping `<host>_topology.{txt,json,mmd,dot,html,svg,pdf}` (with `--format all` compiling `<stem>.dot` via Graphviz `dot` into `.svg` and `.pdf`, plus optional `devices/<device>_macs.json` via `formatters.format_json`) inside `/app/data`.
 - Entrypoint `netmapper set-community` bulk-updates SNMPv2c communities on MikroTik RouterOS (SSH) and SwOS (HTTP Digest) devices discovered in `topology.json`.
+- Entrypoint `netmapper web` (and `docker compose up web`) runs a Flask web UI on port `5000` (`NETMAPPER_WEB_HOST` / `NETMAPPER_WEB_PORT`) to edit basic `project.env` settings, launch scans, stream live SSE device progress, and preview/download topology outputs.
 
 ---
 
@@ -64,7 +65,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │       ├── html_formatter.py  # Self-contained offline collapsible dynamic HTML topology map
 │       ├── map_formatters.py  # Topology table/tree, JSON, Mermaid, DOT & SVG/PDF compiler
 │       ├── mikrotik.py        # Bulk MikroTik RouterOS (SSH) & SwOS (HTTP) community updater
-│       └── cli.py             # argparse CLI (`netmapper map`, `netmapper set-community`)
+│       ├── web.py             # Flask web UI (project.env config, SSE live scan stream, viewer)
+│       └── cli.py             # argparse CLI (`netmapper map`, `netmapper set-community`, `netmapper web`)
 ├── tests/                     # pytest unit test suite (executed inside the container)
 │   ├── __init__.py
 │   ├── test_config.py
@@ -75,7 +77,8 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 │   ├── test_vendors.py
 │   ├── test_formatters.py
 │   ├── test_map_formatters.py
-│   └── test_mikrotik.py
+│   ├── test_mikrotik.py
+│   └── test_web.py
 └── data/
     └── netmapper/               # Git-ignored host bind mount mapped to /app/data
 ```

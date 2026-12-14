@@ -403,6 +403,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="Data directory inside container (default: NETMAPPER_DATA_DIR or /app/data)",
     )
 
+    web_cmd = subparsers.add_parser(
+        "web",
+        help="Run the Flask web UI for launching scans and viewing live results",
+    )
+    web_cmd.add_argument(
+        "--host",
+        default=None,
+        help="Bind host (default: NETMAPPER_WEB_HOST or 0.0.0.0)",
+    )
+    web_cmd.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Bind port (default: NETMAPPER_WEB_PORT or 5000)",
+    )
+    web_cmd.add_argument(
+        "--data-dir",
+        help="Data directory inside container (default: NETMAPPER_DATA_DIR or /app/data)",
+    )
+    web_cmd.add_argument(
+        "--env-file",
+        help="Path to project.env file (default: NETMAPPER_ENV_FILE or /app/project.env)",
+    )
+
     return parser
 
 
@@ -807,6 +831,26 @@ def _run_set_community(args: argparse.Namespace) -> int:
     return 1 if any(r.status == "failed" for r in results) else 0
 
 
+def _run_web(args: argparse.Namespace) -> int:
+    from netmapper.web import create_app
+
+    host = args.host or os.environ.get("NETMAPPER_WEB_HOST") or "0.0.0.0"
+    port_raw = (
+        args.port
+        if args.port is not None
+        else int(os.environ.get("NETMAPPER_WEB_PORT") or "5000")
+    )
+    data_dir = _resolve_data_dir(args)
+    env_file = (
+        Path(args.env_file)
+        if args.env_file
+        else Path(os.environ.get("NETMAPPER_ENV_FILE") or "/app/project.env")
+    )
+    app = create_app(data_dir=data_dir, env_file=env_file)
+    app.run(host=host, port=port_raw, threaded=True)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
@@ -815,6 +859,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_map(args)
     if args.command == "set-community":
         return _run_set_community(args)
+    if args.command == "web":
+        return _run_web(args)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

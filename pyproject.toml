@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Containerized SNMP network topology and per-port MAC address discovery CLI"
 requires-python = ">=3.11"
 dependencies = [
+    "flask>=3.1",
     "paramiko>=3.5",
     "requests>=2.32",
 ]

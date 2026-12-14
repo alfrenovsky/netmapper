@@ -1,0 +1,721 @@
+"""Lightweight Flask web UI for launching netmapper scans and streaming results."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    render_template_string,
+    request,
+    send_from_directory,
+)
+
+from netmapper.config import parse_env_file
+
+ALLOWED_ENV_KEYS: tuple[str, ...] = (
+    "NETMAPPER_HOST",
+    "NETMAPPER_SNMP_PORT",
+    "NETMAPPER_SNMP_VERSION",
+    "NETMAPPER_SNMP_COMMUNITY",
+    "NETMAPPER_SNMP_TIMEOUT",
+    "NETMAPPER_SNMP_RETRIES",
+    "NETMAPPER_SNMP_WALK_MODE",
+)
+_SECRET_ENV_KEYS = frozenset({"NETMAPPER_SNMP_COMMUNITY"})
+_SCANNED_RE = re.compile(r"^Scanned\s+(.+?)\s+\(([^)]+)\)\s*$")
+_SAVED_RE = re.compile(r"^Saved output to\s+(.+?)\s*$")
+_ASSIGN_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+PopenFactory = Callable[..., subprocess.Popen[str]]
+
+
+def _default_popen(cmd: Sequence[str], **kwargs: Any) -> subprocess.Popen[str]:
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    return subprocess.Popen(
+        list(cmd),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        env=env,
+        **kwargs,
+    )
+
+
+def _sanitize_env_value(value: Any) -> str:
+    return str(value or "").replace("\r", "").replace("\n", "").strip()
+
+
+def _format_env_value(value: str) -> str:
+    if any(ch in value for ch in (" ", "#", '"', "'")):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def load_basic_env_settings(env_path: Path) -> dict[str, Any]:
+    """Read whitelisted basic settings from project.env without exposing secrets."""
+    raw = parse_env_file(env_path) if env_path.is_file() else {}
+    settings: dict[str, Any] = {}
+    for key in ALLOWED_ENV_KEYS:
+        val = raw.get(key, os.environ.get(key, ""))
+        if key in _SECRET_ENV_KEYS:
+            settings["has_community"] = bool(val)
+        else:
+            settings[key] = val
+    return settings
+
+
+def save_basic_env_settings(env_path: Path, updates: dict[str, Any]) -> None:
+    """Persist whitelisted settings to project.env while preserving comments and other keys."""
+    cleaned: dict[str, str] = {}
+    for key in ALLOWED_ENV_KEYS:
+        if key not in updates:
+            continue
+        val = _sanitize_env_value(updates[key])
+        if key in _SECRET_ENV_KEYS and not val:
+            continue
+        cleaned[key] = val
+
+    existing_lines = (
+        env_path.read_text(encoding="utf-8").splitlines()
+        if env_path.is_file()
+        else []
+    )
+    remaining = dict(cleaned)
+    new_lines: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            new_lines.append(line)
+            continue
+        match = _ASSIGN_RE.match(stripped)
+        if match and match.group(1) in remaining:
+            key = match.group(1)
+            new_lines.append(f"{key}={_format_env_value(remaining.pop(key))}")
+        else:
+            new_lines.append(line)
+
+    for key, val in remaining.items():
+        new_lines.append(f"{key}={_format_env_value(val)}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+@dataclass
+class ScanJob:
+    """Live state and SSE event buffer for a background netmapper map run."""
+
+    job_id: str
+    cmd: list[str]
+    started_at: float = field(default_factory=time.time)
+    status: str = "running"  # "running" | "done" | "error"
+    exit_code: int | None = None
+    events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    devices: list[dict[str, str]] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+    cond: threading.Condition = field(default_factory=threading.Condition)
+
+    def push(self, event_name: str, payload: dict[str, Any]) -> None:
+        with self.cond:
+            self.events.append((event_name, payload))
+            self.cond.notify_all()
+
+
+class ScanManager:
+    """Coordinates background netmapper map scans (at most one active)."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        env_file: Path,
+        popen_factory: PopenFactory = _default_popen,
+    ) -> None:
+        self.data_dir = data_dir
+        self.env_file = env_file
+        self._popen_factory = popen_factory
+        self._lock = threading.Lock()
+        self._jobs: dict[str, ScanJob] = {}
+        self._active_job_id: str | None = None
+
+    def get_job(self, job_id: str) -> ScanJob | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def active_job(self) -> ScanJob | None:
+        with self._lock:
+            if self._active_job_id is None:
+                return None
+            return self._jobs.get(self._active_job_id)
+
+    def start_scan(self, params: dict[str, Any]) -> ScanJob:
+        cmd = ["netmapper", "map", "--format", "all", "--data-dir", str(self.data_dir)]
+        if self.env_file.is_file():
+            cmd.extend(["--env-file", str(self.env_file)])
+
+        host = _sanitize_env_value(params.get("host"))
+        if host:
+            cmd.extend(["--host", host])
+        if params.get("workers"):
+            cmd.extend(["--workers", str(int(params["workers"]))])
+        if params.get("max_depth") not in (None, ""):
+            cmd.extend(["--max-depth", str(int(params["max_depth"]))])
+        if params.get("switches_only"):
+            cmd.append("--switches-only")
+        if params.get("show_community"):
+            cmd.append("--show-community")
+        if params.get("no_probe_arp"):
+            cmd.append("--no-probe-arp")
+        for spec in str(params.get("macs") or "").splitlines():
+            cleaned = spec.strip()
+            if cleaned:
+                cmd.extend(["--mac", cleaned])
+
+        with self._lock:
+            if self._active_job_id is not None:
+                active = self._jobs.get(self._active_job_id)
+                if active is not None and active.status == "running":
+                    raise RuntimeError("A scan is already running")
+            job = ScanJob(job_id=uuid.uuid4().hex[:12], cmd=cmd)
+            self._jobs[job.job_id] = job
+            self._active_job_id = job.job_id
+
+        thread = threading.Thread(target=self._run_job, args=(job,), daemon=True)
+        thread.start()
+        return job
+
+    def _run_job(self, job: ScanJob) -> None:
+        try:
+            proc = self._popen_factory(job.cmd)
+        except OSError as exc:
+            job.status = "error"
+            job.exit_code = 1
+            job.push("log", {"line": f"Failed to start netmapper: {exc}"})
+            job.push("done", {"status": "error", "exit_code": 1, "outputs": []})
+            return
+
+        if proc.stderr is not None:
+            for raw_line in proc.stderr:
+                line = raw_line.rstrip("\r\n")
+                if not line:
+                    continue
+                job.push("log", {"line": line})
+                m_scan = _SCANNED_RE.match(line)
+                if m_scan:
+                    dev = {"device_id": m_scan.group(1), "mgmt_ip": m_scan.group(2)}
+                    with job.cond:
+                        job.devices.append(dev)
+                    job.push("device", dev)
+                    continue
+                m_saved = _SAVED_RE.match(line)
+                if m_saved:
+                    saved_name = Path(m_saved.group(1)).name
+                    with job.cond:
+                        if saved_name not in job.outputs:
+                            job.outputs.append(saved_name)
+
+        rc = proc.wait()
+        job.exit_code = rc
+        job.status = "done" if rc == 0 else "error"
+        job.push(
+            "done",
+            {
+                "status": job.status,
+                "exit_code": rc,
+                "outputs": list(job.outputs),
+            },
+        )
+
+
+def _list_output_files(data_dir: Path) -> list[dict[str, Any]]:
+    if not data_dir.is_dir():
+        return []
+    files: list[dict[str, Any]] = []
+    for path in sorted(data_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        files.append(
+            {
+                "name": path.name,
+                "size": stat.st_size,
+                "mtime": int(stat.st_mtime),
+            }
+        )
+    return files
+
+
+_INDEX_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>netmapper — Web Scanner</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #0b1220;
+  }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+  .badge {
+    font-size: 12px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .badge.running { color: var(--accent); border-color: var(--accent); }
+  .badge.done { color: var(--ok); border-color: var(--ok); }
+  .badge.error { color: var(--err); border-color: var(--err); }
+  main {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 18px;
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    gap: 16px;
+  }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: #f8fafc; }
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input, .field select, .field textarea {
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0f172a;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .checks { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 14px; font-size: 13px; }
+  .checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  button {
+    padding: 9px 14px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--accent);
+    color: #082f49;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  button.secondary { background: transparent; color: var(--text); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .msg { font-size: 12px; margin-top: 8px; color: var(--muted); min-height: 16px; }
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .devices-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 140px;
+    overflow-y: auto;
+    margin-bottom: 10px;
+  }
+  .chip {
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: #0f172a;
+    border: 1px solid var(--border);
+  }
+  .log-box {
+    background: #020617;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    height: 220px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+  }
+  .files-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .file-link {
+    display: inline-block;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0f172a;
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 12px;
+  }
+  iframe {
+    width: 100%;
+    height: 540px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #ffffff;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>netmapper</h1>
+  <span id="status-badge" class="badge">idle</span>
+</header>
+<main>
+  <div class="stack">
+    <section class="card">
+      <h2>Launch Scan</h2>
+      <div class="field">
+        <label for="scan-host">Target Host (defaults to project.env)</label>
+        <input id="scan-host" type="text" placeholder="router.example.com" />
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="scan-workers">Workers</label>
+          <input id="scan-workers" type="number" min="1" value="4" />
+        </div>
+        <div class="field">
+          <label for="scan-depth">Max Depth (blank = unlimited)</label>
+          <input id="scan-depth" type="number" min="0" placeholder="unlimited" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="scan-macs">Pinned MACs (one MAC[=Label] per line)</label>
+        <textarea id="scan-macs" rows="2" placeholder="00:80:91:00:00:01=Printer"></textarea>
+      </div>
+      <div class="checks">
+        <label><input id="opt-switches" type="checkbox" /> Switches only (exclude APs)</label>
+        <label><input id="opt-community" type="checkbox" checked /> Show SNMP community</label>
+        <label><input id="opt-no-arp" type="checkbox" /> Disable auto ARP probe</label>
+      </div>
+      <button id="btn-scan" type="button">Start Scan</button>
+      <div id="scan-msg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Basic Config (<code>project.env</code>)</h2>
+      <div class="field">
+        <label for="cfg-host">NETMAPPER_HOST</label>
+        <input id="cfg-host" type="text" />
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="cfg-version">SNMP Version</label>
+          <select id="cfg-version">
+            <option value="2c">2c</option>
+            <option value="3">3</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cfg-port">SNMP Port</label>
+          <input id="cfg-port" type="number" min="1" max="65535" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="cfg-community">NETMAPPER_SNMP_COMMUNITY (leave blank to keep)</label>
+        <input id="cfg-community" type="password" placeholder="••••••••" autocomplete="off" />
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="cfg-timeout">Timeout (s)</label>
+          <input id="cfg-timeout" type="number" min="1" step="0.5" />
+        </div>
+        <div class="field">
+          <label for="cfg-walk">Walk Mode</label>
+          <select id="cfg-walk">
+            <option value="bulk">bulk</option>
+            <option value="next">next</option>
+          </select>
+        </div>
+      </div>
+      <button id="btn-save-cfg" class="secondary" type="button">Save to project.env</button>
+      <div id="cfg-msg" class="msg"></div>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Live Scan Progress (<span id="dev-count">0</span> devices)</h2>
+      <div id="devices-grid" class="devices-grid"></div>
+      <div id="log-box" class="log-box">Ready.</div>
+    </section>
+
+    <section class="card">
+      <h2>Topology Results</h2>
+      <div id="files-list" class="files-list"></div>
+      <iframe id="topo-frame" title="Topology preview" hidden></iframe>
+    </section>
+  </div>
+</main>
+<script>
+const statusBadge = document.getElementById("status-badge");
+const btnScan = document.getElementById("btn-scan");
+const scanMsg = document.getElementById("scan-msg");
+const devCountEl = document.getElementById("dev-count");
+const devicesGrid = document.getElementById("devices-grid");
+const logBox = document.getElementById("log-box");
+const filesList = document.getElementById("files-list");
+const topoFrame = document.getElementById("topo-frame");
+
+let activeSource = null;
+
+function setStatus(state, text) {
+  statusBadge.className = "badge " + state;
+  statusBadge.textContent = text || state;
+}
+
+function appendLog(line) {
+  logBox.textContent += (logBox.textContent ? "\\n" : "") + line;
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+function addDeviceChip(dev) {
+  const span = document.createElement("span");
+  span.className = "chip";
+  span.textContent = dev.device_id + " (" + dev.mgmt_ip + ")";
+  devicesGrid.appendChild(span);
+  devCountEl.textContent = String(devicesGrid.children.length);
+}
+
+async function loadConfig() {
+  const res = await fetch("/api/config");
+  const cfg = await res.json();
+  document.getElementById("cfg-host").value = cfg.NETMAPPER_HOST || "";
+  document.getElementById("cfg-version").value = cfg.NETMAPPER_SNMP_VERSION || "2c";
+  document.getElementById("cfg-port").value = cfg.NETMAPPER_SNMP_PORT || "161";
+  document.getElementById("cfg-timeout").value = cfg.NETMAPPER_SNMP_TIMEOUT || "3";
+  document.getElementById("cfg-walk").value = cfg.NETMAPPER_SNMP_WALK_MODE || "bulk";
+  document.getElementById("cfg-community").placeholder = cfg.has_community ? "•••••• (set)" : "not set";
+  if (!document.getElementById("scan-host").value) {
+    document.getElementById("scan-host").value = cfg.NETMAPPER_HOST || "";
+  }
+}
+
+async function loadFiles(preferredHtml) {
+  const res = await fetch("/api/files");
+  const data = await res.json();
+  filesList.innerHTML = "";
+  let htmlFile = preferredHtml || null;
+  for (const f of data.files || []) {
+    const a = document.createElement("a");
+    a.className = "file-link";
+    a.href = "/data/" + encodeURIComponent(f.name);
+    a.target = "_blank";
+    a.textContent = f.name;
+    filesList.appendChild(a);
+    if (!htmlFile && f.name.endsWith("_topology.html")) htmlFile = f.name;
+  }
+  if (htmlFile) {
+    topoFrame.hidden = false;
+    topoFrame.src = "/data/" + encodeURIComponent(htmlFile) + "?t=" + Date.now();
+  }
+}
+
+function connectStream(jobId) {
+  if (activeSource) activeSource.close();
+  activeSource = new EventSource("/api/scan/" + jobId + "/stream");
+  activeSource.addEventListener("log", (ev) => {
+    const d = JSON.parse(ev.data);
+    appendLog(d.line);
+  });
+  activeSource.addEventListener("device", (ev) => {
+    addDeviceChip(JSON.parse(ev.data));
+  });
+  activeSource.addEventListener("done", (ev) => {
+    const d = JSON.parse(ev.data);
+    activeSource.close();
+    activeSource = null;
+    btnScan.disabled = false;
+    setStatus(d.status, d.status === "done" ? "done" : "error (" + d.exit_code + ")");
+    const htmlOut = (d.outputs || []).find((n) => n.endsWith(".html"));
+    loadFiles(htmlOut);
+  });
+}
+
+document.getElementById("btn-save-cfg").addEventListener("click", async () => {
+  const msgEl = document.getElementById("cfg-msg");
+  const payload = {
+    NETMAPPER_HOST: document.getElementById("cfg-host").value,
+    NETMAPPER_SNMP_VERSION: document.getElementById("cfg-version").value,
+    NETMAPPER_SNMP_PORT: document.getElementById("cfg-port").value,
+    NETMAPPER_SNMP_COMMUNITY: document.getElementById("cfg-community").value,
+    NETMAPPER_SNMP_TIMEOUT: document.getElementById("cfg-timeout").value,
+    NETMAPPER_SNMP_WALK_MODE: document.getElementById("cfg-walk").value,
+  };
+  const res = await fetch("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) {
+    document.getElementById("cfg-community").value = "";
+    msgEl.textContent = "Saved to project.env.";
+    loadConfig();
+  } else {
+    msgEl.textContent = "Failed to save config.";
+  }
+});
+
+btnScan.addEventListener("click", async () => {
+  scanMsg.textContent = "";
+  devicesGrid.innerHTML = "";
+  devCountEl.textContent = "0";
+  logBox.textContent = "";
+  btnScan.disabled = true;
+  setStatus("running", "scanning...");
+  const payload = {
+    host: document.getElementById("scan-host").value,
+    workers: document.getElementById("scan-workers").value,
+    max_depth: document.getElementById("scan-depth").value,
+    macs: document.getElementById("scan-macs").value,
+    switches_only: document.getElementById("opt-switches").checked,
+    show_community: document.getElementById("opt-community").checked,
+    no_probe_arp: document.getElementById("opt-no-arp").checked,
+  };
+  const res = await fetch("/api/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    btnScan.disabled = false;
+    setStatus("error", "error");
+    scanMsg.textContent = data.error || "Could not start scan.";
+    return;
+  }
+  connectStream(data.job_id);
+});
+
+loadConfig();
+loadFiles();
+</script>
+</body>
+</html>
+"""
+
+
+def create_app(
+    *,
+    data_dir: Path | None = None,
+    env_file: Path | None = None,
+    popen_factory: PopenFactory = _default_popen,
+) -> Flask:
+    """Create the Flask web application for netmapper."""
+    resolved_data_dir = data_dir or Path(
+        os.environ.get("NETMAPPER_DATA_DIR") or "/app/data"
+    )
+    resolved_env_file = env_file or Path(
+        os.environ.get("NETMAPPER_ENV_FILE") or "/app/project.env"
+    )
+    manager = ScanManager(
+        data_dir=resolved_data_dir,
+        env_file=resolved_env_file,
+        popen_factory=popen_factory,
+    )
+
+    app = Flask(__name__)
+    app.config["SCAN_MANAGER"] = manager
+
+    @app.get("/")
+    def index() -> str:
+        return render_template_string(_INDEX_HTML)
+
+    @app.get("/api/config")
+    def get_config() -> Response:
+        return jsonify(load_basic_env_settings(resolved_env_file))
+
+    @app.post("/api/config")
+    def post_config() -> tuple[Response, int] | Response:
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "Invalid JSON body"}), 400
+        save_basic_env_settings(resolved_env_file, body)
+        return jsonify(load_basic_env_settings(resolved_env_file))
+
+    @app.post("/api/scan")
+    def post_scan() -> tuple[Response, int] | Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"error": "Invalid JSON body"}), 400
+        try:
+            job = manager.start_scan(body)
+        except ValueError as exc:
+            return jsonify({"error": f"Invalid parameter: {exc}"}), 400
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+        return jsonify({"job_id": job.job_id}), 202
+
+    @app.get("/api/scan/<job_id>/stream")
+    def stream_scan(job_id: str) -> Response | tuple[Response, int]:
+        job = manager.get_job(job_id)
+        if job is None:
+            return jsonify({"error": "Scan job not found"}), 404
+
+        def _generate():
+            idx = 0
+            while True:
+                with job.cond:
+                    while idx >= len(job.events) and job.status == "running":
+                        job.cond.wait(timeout=15.0)
+                        if idx >= len(job.events) and job.status == "running":
+                            yield ": keepalive\n\n"
+                    batch = job.events[idx:]
+                    idx = len(job.events)
+                    finished = job.status != "running"
+                for event_name, payload in batch:
+                    yield f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
+                if finished and idx >= len(job.events):
+                    break
+
+        return Response(_generate(), mimetype="text/event-stream")
+
+    @app.get("/api/files")
+    def list_files() -> Response:
+        return jsonify({"files": _list_output_files(resolved_data_dir)})
+
+    @app.get("/data/<path:filename>")
+    def serve_data(filename: str) -> Response:
+        return send_from_directory(resolved_data_dir, filename)
+
+    return app

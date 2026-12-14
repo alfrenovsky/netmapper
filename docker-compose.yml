@@ -14,3 +14,24 @@ services:
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       - ./data/netmapper:/app/data
+
+  web:
+    build:
+      context: .
+      dockerfile: build/netmapper/Dockerfile
+    image: netmapper:local
+    command: ["web"]
+    ports:
+      - "${NETMAPPER_WEB_PORT:-5000}:5000"
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      NETMAPPER_ENV_FILE: "/app/project.env"
+    env_file:
+      - path: ./project.env
+        required: false
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./project.env:/app/project.env
+      - ./data/netmapper:/app/data

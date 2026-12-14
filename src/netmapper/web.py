@@ -185,10 +185,6 @@ class ScanManager:
             cmd.append("--switches-only")
         if params.get("no_probe_arp"):
             cmd.append("--no-probe-arp")
-        for spec in str(params.get("macs") or "").splitlines():
-            cleaned = spec.strip()
-            if cleaned:
-                cmd.extend(["--mac", cleaned])
 
         with self._lock:
             if self._active_job_id is not None:
@@ -513,10 +509,6 @@ _INDEX_HTML = """<!DOCTYPE html>
           <input id="scan-depth" type="number" min="0" placeholder="∞" />
         </div>
       </div>
-      <div class="field field-top">
-        <label for="scan-macs">Pinned MACs:</label>
-        <textarea id="scan-macs" rows="2" placeholder="00:80:91:00:00:01=Printer"></textarea>
-      </div>
       <div class="checks">
         <label><input id="opt-switches" type="checkbox" /> Switches only (exclude APs)</label>
         <label><input id="opt-no-arp" type="checkbox" /> Disable auto ARP probe</label>
@@ -729,7 +721,6 @@ btnScan.addEventListener("click", async () => {
     host: document.getElementById("scan-host").value,
     workers: document.getElementById("scan-workers").value,
     max_depth: document.getElementById("scan-depth").value,
-    macs: document.getElementById("scan-macs").value,
     switches_only: document.getElementById("opt-switches").checked,
     no_probe_arp: document.getElementById("opt-no-arp").checked,
   };

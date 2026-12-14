@@ -1051,6 +1051,40 @@ def test_classify_device_role_treats_unifi_u6_u7_as_ap_even_with_arp_only() -> N
     )
     assert classify_device_role(u6_discovery) == "ap"
 
+    u6_plus_discovery = DiscoveryResult(
+        device=DeviceInfo(
+            host="10.1.0.72",
+            sys_name="AP-U6-Plus",
+            sys_descr="U6+, 6.6.77, Linux 4.4.153",
+            sys_object_id=".1.3.6.1.4.1.41112",
+        ),
+        ports=(
+            PortMacs(
+                interface=InterfaceInfo(1, "eth0", "eth0", None, "up", None),
+                entries=(MacEntry("aa:bb:cc:dd:ee:01", None, ("10.1.0.201",), "arp"),),
+            ),
+        ),
+        sources_used=("arp",),
+    )
+    assert classify_device_role(u6_plus_discovery) == "ap"
+
+    eap690e_discovery = DiscoveryResult(
+        device=DeviceInfo(
+            host="10.1.0.73",
+            sys_name="AP-EAP690E",
+            sys_descr="Linux EAP690E HD",
+            sys_object_id=".1.3.6.1.4.1.11863",
+        ),
+        ports=(
+            PortMacs(
+                interface=InterfaceInfo(1, "eth0", "eth0", None, "up", None),
+                entries=(MacEntry("aa:bb:cc:dd:ee:02", None, ("10.1.0.202",), "arp"),),
+            ),
+        ),
+        sources_used=("arp",),
+    )
+    assert classify_device_role(eap690e_discovery) == "ap"
+
 
 def test_crawl_fallback_community_recovers_neighbor_and_endpoint() -> None:
     sw_mac = "00:11:22:33:44:55"

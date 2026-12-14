@@ -93,10 +93,13 @@ _AP_KEYWORDS = (
     "cap",
     "uap",
     "u6-",
+    "u6+",
     "u7-",
+    "u7+",
     "unifi ap",
     "access point",
 )
+_AP_MODEL_RE = re.compile(r"\beap\d+")
 _ROUTER_KEYWORDS = ("routeros", "rb1100", "ccr", "vyos", "frr", "cisco ios")
 _PRINTER_KEYWORDS = (
     "jetdirect",
@@ -233,7 +236,7 @@ def classify_device_role(
 
     if sys_oid == ".1.3.6.1.4.1.14988.2" or any(k in descr for k in _SWITCH_KEYWORDS):
         return "switch"
-    if any(k in descr for k in _AP_KEYWORDS):
+    if any(k in descr for k in _AP_KEYWORDS) or _AP_MODEL_RE.search(descr):
         return "ap"
     if is_seed and has_arp:
         return "router"

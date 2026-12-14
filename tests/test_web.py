@@ -10,7 +10,7 @@ from pathlib import Path
 from netmapper.web import create_app
 
 
-def test_web_config_read_write_preserves_comments_and_masks_secret(
+def test_web_config_read_write_preserves_comments(
     tmp_path: Path,
 ) -> None:
     env_file = tmp_path / "project.env"
@@ -28,10 +28,9 @@ def test_web_config_read_write_preserves_comments_and_masks_secret(
     assert res.status_code == 200
     data = res.get_json()
     assert data["NETMAPPER_HOST"] == "old.example.com"
-    assert data["has_community"] is True
-    assert "supersecret" not in res.get_data(as_text=True)
+    assert data["NETMAPPER_SNMP_COMMUNITY"] == "supersecret"
 
-    # Blank community preserves existing secret; host updates
+    # Blank community preserves existing value; host updates
     post_res = client.post(
         "/api/config",
         json={

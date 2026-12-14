@@ -68,16 +68,12 @@ def _format_env_value(value: str) -> str:
 
 
 def load_basic_env_settings(env_path: Path) -> dict[str, Any]:
-    """Read whitelisted basic settings from project.env without exposing secrets."""
+    """Read whitelisted basic settings from project.env."""
     raw = parse_env_file(env_path) if env_path.is_file() else {}
-    settings: dict[str, Any] = {}
-    for key in ALLOWED_ENV_KEYS:
-        val = raw.get(key, os.environ.get(key, ""))
-        if key in _SECRET_ENV_KEYS:
-            settings["has_community"] = bool(val)
-        else:
-            settings[key] = val
-    return settings
+    return {
+        key: raw.get(key, os.environ.get(key, ""))
+        for key in ALLOWED_ENV_KEYS
+    }
 
 
 def save_basic_env_settings(env_path: Path, updates: dict[str, Any]) -> None:
@@ -279,15 +275,23 @@ _INDEX_HTML = """<!DOCTYPE html>
     --err: #ef4444;
   }
   * { box-sizing: border-box; }
-  body {
+  html, body {
+    height: 100%;
     margin: 0;
+    overflow: hidden;
+  }
+  body {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
     font-family: system-ui, -apple-system, sans-serif;
     background: var(--bg);
     color: var(--text);
     line-height: 1.45;
   }
   header {
-    padding: 14px 20px;
+    flex: 0 0 auto;
+    padding: 10px 18px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -307,22 +311,27 @@ _INDEX_HTML = """<!DOCTYPE html>
   .badge.done { color: var(--ok); border-color: var(--ok); }
   .badge.error { color: var(--err); border-color: var(--err); }
   main {
-    max-width: 1320px;
-    margin: 0 auto;
-    padding: 18px;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    padding: 12px;
     display: grid;
-    grid-template-columns: 360px 1fr;
-    gap: 16px;
+    grid-template-columns: 350px 1fr;
+    gap: 12px;
+    overflow: hidden;
   }
-  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 960px) {
+    html, body { height: auto; overflow: auto; }
+    main { grid-template-columns: 1fr; overflow: visible; }
+  }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 16px;
+    padding: 14px;
   }
-  .card h2 { margin: 0 0 12px; font-size: 15px; color: #f8fafc; }
-  .field { margin-bottom: 10px; }
+  .card h2 { margin: 0 0 10px; font-size: 15px; color: #f8fafc; }
+  .field { margin-bottom: 9px; }
   .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .field input, .field select, .field textarea {
     width: 100%;
@@ -334,7 +343,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     font-size: 13px;
   }
   .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .checks { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 14px; font-size: 13px; }
+  .checks { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 12px; font-size: 13px; }
   .checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   button {
     padding: 9px 14px;
@@ -349,14 +358,35 @@ _INDEX_HTML = """<!DOCTYPE html>
   button.secondary { background: transparent; color: var(--text); }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   .msg { font-size: 12px; margin-top: 8px; color: var(--muted); min-height: 16px; }
-  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .sidebar-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .content-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .progress-card { flex: 0 0 auto; }
+  .results-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
   .devices-grid {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    max-height: 140px;
+    max-height: 84px;
     overflow-y: auto;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
   }
   .chip {
     font-size: 12px;
@@ -372,11 +402,19 @@ _INDEX_HTML = """<!DOCTYPE html>
     padding: 10px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12px;
-    height: 220px;
+    height: 140px;
     overflow-y: auto;
     white-space: pre-wrap;
   }
-  .files-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .files-list {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 68px;
+    overflow-y: auto;
+    margin-bottom: 10px;
+  }
   .file-link {
     display: inline-block;
     padding: 5px 10px;
@@ -388,8 +426,9 @@ _INDEX_HTML = """<!DOCTYPE html>
     font-size: 12px;
   }
   iframe {
+    flex: 1 1 auto;
+    min-height: 0;
     width: 100%;
-    height: 540px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: #ffffff;
@@ -402,7 +441,7 @@ _INDEX_HTML = """<!DOCTYPE html>
   <span id="status-badge" class="badge">idle</span>
 </header>
 <main>
-  <div class="stack">
+  <div class="sidebar-col">
     <section class="card">
       <h2>Launch Scan</h2>
       <div class="field">
@@ -452,8 +491,8 @@ _INDEX_HTML = """<!DOCTYPE html>
         </div>
       </div>
       <div class="field">
-        <label for="cfg-community">NETMAPPER_SNMP_COMMUNITY (leave blank to keep)</label>
-        <input id="cfg-community" type="password" placeholder="••••••••" autocomplete="off" />
+        <label for="cfg-community">NETMAPPER_SNMP_COMMUNITY</label>
+        <input id="cfg-community" type="text" placeholder="public" autocomplete="off" />
       </div>
       <div class="row-2">
         <div class="field">
@@ -473,14 +512,14 @@ _INDEX_HTML = """<!DOCTYPE html>
     </section>
   </div>
 
-  <div class="stack">
-    <section class="card">
+  <div class="content-col">
+    <section class="card progress-card">
       <h2>Live Scan Progress (<span id="dev-count">0</span> devices)</h2>
       <div id="devices-grid" class="devices-grid"></div>
       <div id="log-box" class="log-box">Ready.</div>
     </section>
 
-    <section class="card">
+    <section class="card results-card">
       <h2>Topology Results</h2>
       <div id="files-list" class="files-list"></div>
       <iframe id="topo-frame" title="Topology preview" hidden></iframe>
@@ -525,7 +564,7 @@ async function loadConfig() {
   document.getElementById("cfg-port").value = cfg.NETMAPPER_SNMP_PORT || "161";
   document.getElementById("cfg-timeout").value = cfg.NETMAPPER_SNMP_TIMEOUT || "3";
   document.getElementById("cfg-walk").value = cfg.NETMAPPER_SNMP_WALK_MODE || "bulk";
-  document.getElementById("cfg-community").placeholder = cfg.has_community ? "•••••• (set)" : "not set";
+  document.getElementById("cfg-community").value = cfg.NETMAPPER_SNMP_COMMUNITY || "";
   if (!document.getElementById("scan-host").value) {
     document.getElementById("scan-host").value = cfg.NETMAPPER_HOST || "";
   }
@@ -588,7 +627,6 @@ document.getElementById("btn-save-cfg").addEventListener("click", async () => {
     body: JSON.stringify(payload),
   });
   if (res.ok) {
-    document.getElementById("cfg-community").value = "";
     msgEl.textContent = "Saved to project.env.";
     loadConfig();
   } else {

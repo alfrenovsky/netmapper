@@ -430,6 +430,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert 'e.label.split(" <-> ")' in rendered
     assert "mac-detail" in rendered
     assert "linkPortsByDev" in rendered
+    assert "canonKey" in rendered
     assert "netmapper-rescan-state" in rendered
     assert "mac_vendors" in parsed
 

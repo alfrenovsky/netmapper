@@ -559,15 +559,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       if (!linkPortsByDev.has(lnk.dst_device_id)) linkPortsByDev.set(lnk.dst_device_id, new Set());
       if (lnk.src_port) linkPortsByDev.get(lnk.src_device_id).add(lnk.src_port);
       if (lnk.dst_port) linkPortsByDev.get(lnk.dst_device_id).add(lnk.dst_port);
+      const canonKey = [lnk.src_device_id + ":" + lnk.src_port, lnk.dst_device_id + ":" + lnk.dst_port].sort().join("::");
       adj.get(lnk.src_device_id).push({
         peer: lnk.dst_device_id,
         label: lnk.src_port + " <-> " + lnk.dst_port,
+        canonKey,
         method: lnk.method
       });
       if (lnk.src_device_id !== lnk.dst_device_id) {
         adj.get(lnk.dst_device_id).push({
           peer: lnk.src_device_id,
           label: lnk.dst_port + " <-> " + lnk.src_port,
+          canonKey,
           method: lnk.method
         });
       }
@@ -592,7 +595,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const cur = q.shift();
         const curNode = nodesById.get(cur);
         for (const edge of adj.get(cur) || []) {
-          const edgeKey = [cur, edge.peer].sort().join("::") + "::" + edge.label;
+          const edgeKey = edge.canonKey;
           if (!visited.has(edge.peer)) {
             visited.add(edge.peer);
             treeEdgeSet.add(edgeKey);
@@ -603,6 +606,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             curNode.children.push(edge.peer);
             q.push(edge.peer);
           } else if (!treeEdgeSet.has(edgeKey) && cur < edge.peer) {
+            treeEdgeSet.add(edgeKey);
             extraEdges.push({ src: cur, dst: edge.peer, label: edge.label, kind: "loop" });
           }
         }

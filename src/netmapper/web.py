@@ -24,7 +24,7 @@ from flask import (
     send_from_directory,
 )
 
-from netmapper.config import parse_env_file
+from netmapper.config import ConfigError, load_snmp_config, parse_env_file
 
 ALLOWED_ENV_KEYS: tuple[str, ...] = (
     "NETMAPPER_HOST",
@@ -1094,6 +1094,53 @@ btnScan.addEventListener("click", async () => {
 
 loadConfig();
 loadFiles();
+
+window.addEventListener("message", async (ev) => {
+  if (!ev.data || ev.data.type !== "netmapper-retry-unreachable") return;
+  if (isScanning) {
+    scanMsg.textContent = "Wait for active scan to finish before retrying.";
+    return;
+  }
+  const targets = ev.data.targets || [];
+  if (!targets.length) return;
+  scanMsg.textContent = "Retrying " + targets.length + " unreachable target(s)...";
+  try {
+    const res = await fetch("/api/unreachable/retry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targets, file: loadedHtmlFile }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      scanMsg.textContent = data.error || "Retry failed.";
+    } else {
+      const okCount = (data.results || []).filter((r) => r.ok).length;
+      scanMsg.textContent = okCount
+        ? "Recovered " + okCount + " of " + targets.length + " target(s)."
+        : "Still unreachable (" + targets.length + ").";
+      if (data.topology) {
+        previousTopoJson = data.topology;
+        if (topoFrame.contentWindow) {
+          topoFrame.contentWindow.postMessage(
+            { type: "netmapper-update", data: data.topology, scanningTargets },
+            "*"
+          );
+        }
+      }
+    }
+    if (topoFrame.contentWindow) {
+      topoFrame.contentWindow.postMessage(
+        { type: "netmapper-retry-result", results: data.results || [] },
+        "*"
+      );
+    }
+  } catch (err) {
+    scanMsg.textContent = "Retry error: " + err;
+    if (topoFrame.contentWindow) {
+      topoFrame.contentWindow.postMessage({ type: "netmapper-retry-result", results: [] }, "*");
+    }
+  }
+});
 </script>
 </body>
 </html>
@@ -1105,6 +1152,7 @@ def create_app(
     data_dir: Path | None = None,
     env_file: Path | None = None,
     popen_factory: PopenFactory = _default_popen,
+    retry_crawl_fn: Callable[..., Any] | None = None,
 ) -> Flask:
     """Create the Flask web application for netmapper."""
     resolved_data_dir = data_dir or Path(
@@ -1157,6 +1205,171 @@ def create_app(
         if job is None:
             return jsonify({"error": "No scan is currently running"}), 409
         return jsonify({"status": "stopping", "job_id": job.job_id})
+
+    @app.post("/api/unreachable/retry")
+    def retry_unreachable() -> tuple[Response, int] | Response:
+        active = manager.active_job()
+        if active is not None and active.status == "running":
+            return jsonify({"error": "Cannot retry while a scan is running"}), 409
+        body = request.get_json(silent=True) or {}
+        targets = body.get("targets") if isinstance(body, dict) else None
+        if not isinstance(targets, list) or not targets:
+            return jsonify({"error": "No unreachable targets provided"}), 400
+
+        req_file = body.get("file") if isinstance(body, dict) else None
+        json_path: Path | None = None
+        if isinstance(req_file, str) and req_file.endswith(".html"):
+            candidate = (resolved_data_dir / Path(req_file).name).with_suffix(".json")
+            if candidate.is_file():
+                json_path = candidate
+        if json_path is None and resolved_data_dir.is_dir():
+            for item in sorted(resolved_data_dir.iterdir()):
+                if item.is_file() and item.name.endswith("_topology.json"):
+                    json_path = item
+                    break
+        if json_path is None or not json_path.is_file():
+            return jsonify({"error": "No topology JSON file found"}), 404
+
+        try:
+            topo_data = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return jsonify({"error": f"Could not read topology JSON: {exc}"}), 500
+
+        try:
+            base_cfg = load_snmp_config(
+                env_file=resolved_env_file if resolved_env_file.is_file() else None
+            )
+        except ConfigError as exc:
+            return jsonify({"error": f"Invalid config: {exc}"}), 400
+
+        from netmapper.html_formatter import _HTML_TEMPLATE
+        from netmapper.map_formatters import format_topology_json
+        from netmapper.snmp import SnmpError
+        from netmapper.topology import crawl_topology
+
+        crawler = retry_crawl_fn or crawl_topology
+        devices_list: list[dict[str, Any]] = list(topo_data.get("devices") or [])
+        links_list: list[dict[str, Any]] = list(topo_data.get("links") or [])
+        unreach_list: list[dict[str, Any]] = list(topo_data.get("unreachable") or [])
+        dev_by_id = {d["device_id"]: d for d in devices_list}
+
+        results: list[dict[str, Any]] = []
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            host = _sanitize_env_value(item.get("host"))
+            if not host:
+                continue
+            seen_dev = _sanitize_env_value(item.get("seen_on_device_id"))
+            seen_port = _sanitize_env_value(item.get("seen_on_port")) or "-"
+            try:
+                single_topo = crawler(
+                    base_cfg.with_overrides(host=host),
+                    max_depth=0,
+                    auto_probe_arp=False,
+                    include_self=True,
+                    show_progress=False,
+                )
+            except SnmpError as exc:
+                err_msg = str(exc)
+                for u in unreach_list:
+                    if u.get("host") == host:
+                        u["error"] = err_msg
+                results.append({"host": host, "ok": False, "error": err_msg})
+                continue
+
+            if single_topo.devices:
+                single_json = json.loads(
+                    format_topology_json(single_topo, show_community=True)
+                )
+                new_dev = single_json["devices"][0]
+                if seen_dev and seen_dev in dev_by_id:
+                    new_dev["depth"] = int(dev_by_id[seen_dev].get("depth", 0)) + 1
+                existing_idx = next(
+                    (
+                        i
+                        for i, d in enumerate(devices_list)
+                        if d["device_id"] == new_dev["device_id"]
+                    ),
+                    None,
+                )
+                if existing_idx is not None:
+                    devices_list[existing_idx] = new_dev
+                else:
+                    devices_list.append(new_dev)
+                dev_by_id[new_dev["device_id"]] = new_dev
+
+                if seen_dev and seen_dev in dev_by_id:
+                    pair_exists = any(
+                        {lnk.get("src_device_id"), lnk.get("dst_device_id")}
+                        == {seen_dev, new_dev["device_id"]}
+                        for lnk in links_list
+                    )
+                    if not pair_exists:
+                        links_list.append(
+                            {
+                                "src_device_id": seen_dev,
+                                "src_port": seen_port,
+                                "dst_device_id": new_dev["device_id"],
+                                "dst_port": "-",
+                                "method": "retry",
+                            }
+                        )
+                unreach_list = [u for u in unreach_list if u.get("host") != host]
+                results.append(
+                    {"host": host, "ok": True, "device_id": new_dev["device_id"]}
+                )
+            else:
+                err_msg = (
+                    single_topo.unreachable[0].error
+                    if single_topo.unreachable
+                    else "No SNMP response"
+                )
+                for u in unreach_list:
+                    if u.get("host") == host:
+                        u["error"] = err_msg
+                results.append({"host": host, "ok": False, "error": err_msg})
+
+        unique_macs = {
+            e["mac"]
+            for d in devices_list
+            for p in d.get("ports") or []
+            for e in p.get("entries") or []
+            if e.get("mac")
+        }
+        topo_data["devices"] = devices_list
+        topo_data["links"] = links_list
+        topo_data["unreachable"] = unreach_list
+        summary = dict(topo_data.get("summary") or {})
+        summary["device_count"] = len(devices_list)
+        summary["link_count"] = len(links_list)
+        summary["unreachable_count"] = len(unreach_list)
+        summary["unique_mac_count"] = len(unique_macs)
+        topo_data["summary"] = summary
+
+        raw_json = json.dumps(topo_data, indent=2)
+        tmp_json = json_path.with_name(f".{json_path.name}.tmp")
+        tmp_json.write_text(raw_json, encoding="utf-8")
+        os.replace(tmp_json, json_path)
+
+        html_path = json_path.with_suffix(".html")
+        if html_path.is_file():
+            import html as html_mod
+
+            title = html_mod.escape(
+                (topo_data.get("seed") or {}).get("device_id") or json_path.stem
+            )
+            safe_json = raw_json.replace("<", "\\u003c")
+            tmp_html = html_path.with_name(f".{html_path.name}.tmp")
+            tmp_html.write_text(
+                _HTML_TEMPLATE.replace("__TITLE__", title).replace(
+                    "__TOPOLOGY_JSON__", safe_json
+                ),
+                encoding="utf-8",
+            )
+            os.replace(tmp_html, html_path)
+
+        return jsonify({"results": results, "topology": topo_data})
 
     @app.get("/api/scan/<job_id>/stream")
     def stream_scan(job_id: str) -> Response | tuple[Response, int]:

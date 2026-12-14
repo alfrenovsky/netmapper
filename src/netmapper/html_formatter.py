@@ -286,6 +286,25 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     padding: 12px 14px;
     font-size: 12px;
   }
+  .retry-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .retry-btn {
+    border: 1px solid #0284c7;
+    background: #e0f2fe;
+    color: #0369a1;
+    border-radius: 5px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .retry-btn:hover:not(:disabled) { background: #bae6fd; }
+  .retry-btn:disabled { opacity: 0.55; cursor: wait; }
   .meta-grid {
     display: grid;
     grid-template-columns: 92px 1fr;
@@ -915,6 +934,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
 
   function selectNode(id) {
+    viewingUnreachable = false;
     selectedId = id;
     const node = nodesById.get(id);
     if (!node) return;
@@ -1028,18 +1048,77 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     selectedId = null;
     render();
   });
-  unreachBtn.addEventListener("click", () => {
+  let viewingUnreachable = false;
+
+  function renderUnreachableInspector() {
+    viewingUnreachable = true;
+    selectedId = null;
     const list = data.unreachable || [];
+    const inIframe = window.parent !== window;
+    const pollable = list.filter((u) => !!u.host);
     inspectorTitle.textContent = "Unreachable Neighbors (" + list.length + ")";
-    inspectorBody.innerHTML = list.length
-      ? list.map((u) =>
-          '<div class="port-card open"><div class="port-summary"><span>' + escHtml(u.name || u.host || u.mac || "-") + '</span><span>' + escHtml(u.protocol) + '</span></div>' +
-          '<div class="port-entries"><div>IP: ' + escHtml(u.host || "-") + ' · MAC: ' + escHtml(u.mac || "-") + '</div>' +
-          '<div>Seen on: ' + escHtml(u.seen_on_device_id + ":" + u.seen_on_port) + '</div>' +
-          '<div>Reason: ' + escHtml(u.error) + '</div></div></div>'
-        ).join("")
+    let htmlStr = "";
+    if (inIframe && pollable.length > 0) {
+      htmlStr += '<div class="retry-bar"><span style="color:var(--muted);">' + pollable.length + ' with IP</span>' +
+        '<button type="button" class="retry-btn" id="btn-retry-all-unreach">Retry All</button></div>';
+    }
+    htmlStr += list.length
+      ? list.map((u, idx) => {
+          const retryBtn = (inIframe && u.host)
+            ? '<button type="button" class="retry-btn" data-unreach-idx="' + idx + '">Retry</button>'
+            : "";
+          return '<div class="port-card open"><div class="port-summary"><span>' + escHtml(u.name || u.host || u.mac || "-") + '</span>' +
+            '<span style="display:inline-flex;align-items:center;gap:6px;">' + escHtml(u.protocol) + retryBtn + '</span></div>' +
+            '<div class="port-entries"><div>IP: ' + escHtml(u.host || "-") + ' · MAC: ' + escHtml(u.mac || "-") + '</div>' +
+            '<div>Seen on: ' + escHtml(u.seen_on_device_id + ":" + u.seen_on_port) + '</div>' +
+            '<div>Reason: ' + escHtml(u.error) + '</div></div></div>';
+        }).join("")
       : "<div>None</div>";
+    inspectorBody.innerHTML = htmlStr;
+    if (inIframe) {
+      const retryAllBtn = document.getElementById("btn-retry-all-unreach");
+      if (retryAllBtn) {
+        retryAllBtn.addEventListener("click", () => {
+          retryAllBtn.disabled = true;
+          retryAllBtn.textContent = "Retrying...";
+          window.parent.postMessage({
+            type: "netmapper-retry-unreachable",
+            targets: pollable.map((u) => ({
+              host: u.host,
+              name: u.name,
+              mac: u.mac,
+              seen_on_device_id: u.seen_on_device_id,
+              seen_on_port: u.seen_on_port
+            }))
+          }, "*");
+        });
+      }
+      inspectorBody.querySelectorAll("button[data-unreach-idx]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const u = list[Number(btn.getAttribute("data-unreach-idx"))];
+          if (!u || !u.host) return;
+          btn.disabled = true;
+          btn.textContent = "Retrying...";
+          window.parent.postMessage({
+            type: "netmapper-retry-unreachable",
+            targets: [{
+              host: u.host,
+              name: u.name,
+              mac: u.mac,
+              seen_on_device_id: u.seen_on_device_id,
+              seen_on_port: u.seen_on_port
+            }]
+          }, "*");
+        });
+      });
+    }
     inspectorEl.classList.remove("hidden");
+  }
+
+  unreachBtn.addEventListener("click", () => {
+    renderUnreachableInspector();
+    render();
   });
 
   // Search (Pass 1: device/node identity; Pass 2: learned port MACs/IPs if Pass 1 had no hits)
@@ -1145,6 +1224,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       applyTransform();
       return;
     }
+    if (ev.data.type === "netmapper-retry-result") {
+      if (viewingUnreachable && !inspectorEl.classList.contains("hidden")) {
+        renderUnreachableInspector();
+      }
+      return;
+    }
     if (ev.data.type !== "netmapper-update" || !ev.data.data) return;
     if (Array.isArray(ev.data.scanningTargets)) {
       scanningTargets.clear();
@@ -1152,7 +1237,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     rebuildGraph(ev.data.data);
     applySearch();
-    if (selectedId && nodesById.has(selectedId) && !inspectorEl.classList.contains("hidden")) {
+    if (viewingUnreachable && !inspectorEl.classList.contains("hidden")) {
+      renderUnreachableInspector();
+      render();
+    } else if (selectedId && nodesById.has(selectedId) && !inspectorEl.classList.contains("hidden")) {
       selectNode(selectedId);
     } else {
       render();

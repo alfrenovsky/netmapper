@@ -177,3 +177,128 @@ def test_web_scan_stop_terminates_running_job(tmp_path: Path) -> None:
     assert stream_res.status_code == 200
     body = stream_res.get_data(as_text=True)
     assert '"status": "stopped"' in body
+
+
+def test_web_retry_unreachable_recovers_device(tmp_path: Path) -> None:
+    from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, PortMacs
+    from netmapper.topology import CrawledDevice, TopologyMap
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    env_file = tmp_path / "project.env"
+    env_file.write_text(
+        "NETMAPPER_HOST=rtr.example.com\nNETMAPPER_SNMP_COMMUNITY=public\n",
+        encoding="utf-8",
+    )
+    topo_json = {
+        "seed": {"host": "rtr.example.com", "device_id": "CoreRouter"},
+        "summary": {
+            "device_count": 1,
+            "link_count": 0,
+            "unmanaged_segment_count": 0,
+            "unreachable_count": 1,
+            "unique_mac_count": 0,
+        },
+        "devices": [
+            {
+                "device_id": "CoreRouter",
+                "mgmt_ip": "10.0.0.1",
+                "all_ips": ["10.0.0.1"],
+                "chassis_mac": "00:11:22:33:44:55",
+                "role": "router",
+                "vendor": "MikroTik",
+                "model": "CCR",
+                "depth": 0,
+                "sys_name": "CoreRouter",
+                "sys_descr": "RouterOS",
+                "sys_object_id": ".1.3.6.1.4.1.14988.1",
+                "mac_count": 0,
+                "ports": [],
+            }
+        ],
+        "links": [],
+        "unmanaged_segments": [],
+        "unreachable": [
+            {
+                "name": "SW-Edge",
+                "host": "10.0.0.2",
+                "mac": "aa:bb:cc:dd:ee:02",
+                "platform": "MikroTik",
+                "protocol": "lldp",
+                "seen_on_device_id": "CoreRouter",
+                "seen_on_port": "ether2",
+                "error": "SNMP timeout",
+            }
+        ],
+        "pinned_macs": [],
+    }
+    (data_dir / "rtr.example.com_topology.json").write_text(
+        json.dumps(topo_json), encoding="utf-8"
+    )
+    (data_dir / "rtr.example.com_topology.html").write_text(
+        "old", encoding="utf-8"
+    )
+
+    def fake_crawl(cfg, **_kwargs):  # type: ignore[no-untyped-def]
+        assert cfg.host == "10.0.0.2"
+        dev = CrawledDevice(
+            device_id="SW-Edge",
+            mgmt_ip="10.0.0.2",
+            all_ips=("10.0.0.2",),
+            chassis_mac="aa:bb:cc:dd:ee:02",
+            own_macs=("aa:bb:cc:dd:ee:02",),
+            role="switch",
+            vendor="MikroTik",
+            model="CSS326",
+            depth=0,
+            discovery=DiscoveryResult(
+                device=DeviceInfo(
+                    host="10.0.0.2",
+                    sys_name="SW-Edge",
+                    sys_descr="CSS326 SwOS",
+                    sys_object_id=".1.3.6.1.4.1.14988.2",
+                ),
+                ports=(PortMacs(InterfaceInfo(1, "Port1", "Port1", None, "up", None), ()),),
+                sources_used=("bridge",),
+            ),
+            neighbors=(),
+            snmp_community="public",
+        )
+        return TopologyMap(
+            seed_host="10.0.0.2",
+            seed_device_id="SW-Edge",
+            devices=(dev,),
+            links=(),
+            unmanaged_segments=(),
+            unreachable=(),
+        )
+
+    app = create_app(
+        data_dir=data_dir,
+        env_file=env_file,
+        retry_crawl_fn=fake_crawl,
+    )
+    client = app.test_client()
+
+    res = client.post(
+        "/api/unreachable/retry",
+        json={
+            "file": "rtr.example.com_topology.html",
+            "targets": [
+                {
+                    "host": "10.0.0.2",
+                    "seen_on_device_id": "CoreRouter",
+                    "seen_on_port": "ether2",
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    payload = res.get_json()
+    assert payload["results"] == [{"host": "10.0.0.2", "ok": True, "device_id": "SW-Edge"}]
+    topo = payload["topology"]
+    assert len(topo["devices"]) == 2
+    assert topo["devices"][1]["depth"] == 1
+    assert len(topo["links"]) == 1
+    assert topo["unreachable"] == []
+    assert "SW-Edge" in (data_dir / "rtr.example.com_topology.html").read_text(encoding="utf-8")

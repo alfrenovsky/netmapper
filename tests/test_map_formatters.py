@@ -424,6 +424,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "function rebuildGraph(newData)" in rendered
     assert "netmapper-update" in rendered
     assert "netmapper-highlight" in rendered
+    assert "netmapper-retry-unreachable" in rendered
     assert "collapseApsActive" in rendered
 
 

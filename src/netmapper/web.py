@@ -1160,11 +1160,7 @@ btnScan.addEventListener("click", async () => {
   devCount = 0;
   devCountEl.textContent = "0";
   scanStartMs = Date.now();
-  if (previousTopoJson && (previousTopoJson.devices || []).length) {
-    renderSavedDevicesList(previousTopoJson, true);
-  } else {
-    logBox.textContent = "";
-  }
+  logBox.textContent = "";
   btnScan.disabled = true;
   setStatus("running", "scanning...");
   if (!topoFrame.hidden && frameLoaded && previousTopoJson && topoFrame.contentWindow) {

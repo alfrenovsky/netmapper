@@ -162,7 +162,15 @@ class ScanManager:
             return self._jobs.get(self._active_job_id)
 
     def start_scan(self, params: dict[str, Any]) -> ScanJob:
-        cmd = ["netmapper", "map", "--format", "all", "--data-dir", str(self.data_dir)]
+        cmd = [
+            "netmapper",
+            "map",
+            "--format",
+            "all",
+            "--show-community",
+            "--data-dir",
+            str(self.data_dir),
+        ]
         if self.env_file.is_file():
             cmd.extend(["--env-file", str(self.env_file)])
 
@@ -175,8 +183,6 @@ class ScanManager:
             cmd.extend(["--max-depth", str(int(params["max_depth"]))])
         if params.get("switches_only"):
             cmd.append("--switches-only")
-        if params.get("show_community"):
-            cmd.append("--show-community")
         if params.get("no_probe_arp"):
             cmd.append("--no-probe-arp")
         for spec in str(params.get("macs") or "").splitlines():
@@ -498,7 +504,6 @@ _INDEX_HTML = """<!DOCTYPE html>
       </div>
       <div class="checks">
         <label><input id="opt-switches" type="checkbox" /> Switches only (exclude APs)</label>
-        <label><input id="opt-community" type="checkbox" checked /> Show SNMP community</label>
         <label><input id="opt-no-arp" type="checkbox" /> Disable auto ARP probe</label>
       </div>
       <div class="actions">
@@ -707,7 +712,6 @@ btnScan.addEventListener("click", async () => {
     max_depth: document.getElementById("scan-depth").value,
     macs: document.getElementById("scan-macs").value,
     switches_only: document.getElementById("opt-switches").checked,
-    show_community: document.getElementById("opt-community").checked,
     no_probe_arp: document.getElementById("opt-no-arp").checked,
   };
   const res = await fetch("/api/scan", {

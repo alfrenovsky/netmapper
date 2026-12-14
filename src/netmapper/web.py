@@ -775,6 +775,7 @@ let devCount = 0;
 let isScanning = false;
 let loadedHtmlFile = null;
 let frameLoaded = false;
+let previousTopoJson = null;
 
 topoFrame.addEventListener("load", () => {
   frameLoaded = !topoFrame.hidden && topoFrame.src !== "about:blank";
@@ -843,7 +844,54 @@ async function loadConfig() {
   }
 }
 
-async function loadFiles(preferredHtml) {
+function mergeTopologySnapshots(prev, next) {
+  if (!prev || !Array.isArray(prev.devices) || prev.devices.length === 0) return next;
+  if (!next || !Array.isArray(next.devices)) return prev;
+
+  const devMap = new Map();
+  for (const d of prev.devices) devMap.set(d.device_id, d);
+  for (const d of next.devices) devMap.set(d.device_id, d);
+  const devices = Array.from(devMap.values());
+
+  const linkMap = new Map();
+  const linkKey = (l) => {
+    const pair = l.src_device_id <= l.dst_device_id
+      ? [l.src_device_id, l.src_port, l.dst_device_id, l.dst_port]
+      : [l.dst_device_id, l.dst_port, l.src_device_id, l.src_port];
+    return pair.join("|");
+  };
+  for (const l of prev.links || []) linkMap.set(linkKey(l), l);
+  for (const l of next.links || []) linkMap.set(linkKey(l), l);
+  const links = Array.from(linkMap.values());
+
+  const macSet = new Set();
+  for (const d of devices) {
+    for (const p of d.ports || []) {
+      for (const e of p.entries || []) {
+        if (e.mac) macSet.add(e.mac);
+      }
+    }
+  }
+
+  return {
+    ...prev,
+    ...next,
+    devices,
+    links,
+    unmanaged_segments: (next.unmanaged_segments && next.unmanaged_segments.length) ? next.unmanaged_segments : (prev.unmanaged_segments || []),
+    unreachable: (next.unreachable && next.unreachable.length) ? next.unreachable : (prev.unreachable || []),
+    pinned_macs: (next.pinned_macs && next.pinned_macs.length) ? next.pinned_macs : (prev.pinned_macs || []),
+    summary: {
+      ...(next.summary || {}),
+      device_count: devices.length,
+      link_count: links.length,
+      unique_mac_count: macSet.size,
+    },
+  };
+}
+
+async function loadFiles(preferredHtml, opts) {
+  const isFinal = !!(opts && opts.final);
   const res = await fetch("/api/files");
   const data = await res.json();
   let htmlFile = preferredHtml || null;
@@ -854,6 +902,7 @@ async function loadFiles(preferredHtml) {
   if (!htmlFile) {
     loadedHtmlFile = null;
     frameLoaded = false;
+    previousTopoJson = null;
     topoFrame.hidden = true;
     topoFrame.src = "about:blank";
     return;
@@ -871,8 +920,14 @@ async function loadFiles(preferredHtml) {
       const jRes = await fetch("/data/" + encodeURIComponent(jsonFile) + "?t=" + Date.now());
       if (jRes.ok) {
         const topoJson = await jRes.json();
+        const payload = (isScanning && !isFinal)
+          ? mergeTopologySnapshots(previousTopoJson, topoJson)
+          : topoJson;
+        if (!isScanning || isFinal) {
+          previousTopoJson = payload;
+        }
         topoFrame.contentWindow.postMessage(
-          { type: "netmapper-update", data: topoJson },
+          { type: "netmapper-update", data: payload },
           "*"
         );
         return;
@@ -885,6 +940,12 @@ async function loadFiles(preferredHtml) {
   frameLoaded = false;
   topoFrame.hidden = false;
   topoFrame.src = "/data/" + encodeURIComponent(htmlFile) + "?t=" + Date.now();
+  if (hasJson) {
+    fetch("/data/" + encodeURIComponent(jsonFile) + "?t=" + Date.now())
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (j) previousTopoJson = j; })
+      .catch(() => {});
+  }
 }
 
 btnClearData.addEventListener("click", async () => {
@@ -949,7 +1010,7 @@ function connectStream(jobId) {
       setStatus("error", "error (" + d.exit_code + ")");
     }
     const htmlOut = (d.outputs || []).find((n) => n.endsWith(".html"));
-    loadFiles(htmlOut);
+    loadFiles(htmlOut, { final: d.status === "done" });
   });
 }
 

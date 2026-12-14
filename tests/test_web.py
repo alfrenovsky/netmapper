@@ -86,6 +86,7 @@ def test_web_scan_stream_concurrency_and_file_serving(tmp_path: Path) -> None:
     home_html = home.get_data(as_text=True)
     assert "Launch Scan" in home_html
     assert "netmapper-update" in home_html
+    assert "mergeTopologySnapshots" in home_html
 
     r1 = client.post("/api/scan", json={"workers": 4})
     assert r1.status_code == 202

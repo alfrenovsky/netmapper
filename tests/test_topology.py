@@ -1583,3 +1583,93 @@ def test_lldp_neighbor_without_mgmt_ip_resolves_via_arp_and_skips_unnamed_client
     )
     assert [d.device_id for d in topo.devices] == ["CoreRouter", "SW-NoMgmtIP"]
     assert topo.unreachable == ()
+
+
+def test_vlan_interface_arp_does_not_create_false_unmanaged_segment() -> None:
+    from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+    from netmapper.mibs import NeighborEntry
+    from netmapper.topology import CrawledDevice, infer_topology_links
+
+    sw_mac = "00:11:22:33:44:01"
+    ap1_mac = "00:11:22:33:44:11"
+    ap2_mac = "00:11:22:33:44:12"
+
+    sw = CrawledDevice(
+        device_id="SW-HALL",
+        mgmt_ip="10.0.0.1",
+        all_ips=("10.0.0.1",),
+        chassis_mac=sw_mac,
+        own_macs=(sw_mac,),
+        role="switch",
+        vendor="HP",
+        model="2530",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.1", "SW-HALL", "HP Switch", ".1"),
+            ports=(
+                PortMacs(InterfaceInfo(1, "Port1", "Port1", None, "up", None, 6), ()),
+                PortMacs(InterfaceInfo(2, "Port2", "Port2", None, "up", None, 6), ()),
+                PortMacs(
+                    InterfaceInfo(100, "Vlan-interface1", "Vlan-interface1", None, "up", None, 53),
+                    (
+                        MacEntry(ap1_mac, None, ("10.0.0.11",), "arp"),
+                        MacEntry(ap2_mac, None, ("10.0.0.12",), "arp"),
+                    ),
+                ),
+            ),
+            sources_used=("arp",),
+        ),
+        neighbors=(
+            NeighborEntry("lldp", "Port1", 1, "AP1", "10.0.0.11", ap1_mac, "br0", None),
+            NeighborEntry("lldp", "Port2", 2, "AP2", "10.0.0.12", ap2_mac, "br0", None),
+        ),
+        depth=0,
+    )
+    ap1 = CrawledDevice(
+        device_id="AP1",
+        mgmt_ip="10.0.0.11",
+        all_ips=("10.0.0.11",),
+        chassis_mac=ap1_mac,
+        own_macs=(ap1_mac,),
+        role="ap",
+        vendor="Ubiquiti",
+        model="U6+",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.11", "AP1", "U6+", ".2"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(1, "br0", "br0", None, "up", None, 209),
+                    (MacEntry(sw_mac, None, ("10.0.0.1",), "arp"),),
+                ),
+            ),
+            sources_used=("arp",),
+        ),
+        neighbors=(),
+        depth=1,
+    )
+    ap2 = CrawledDevice(
+        device_id="AP2",
+        mgmt_ip="10.0.0.12",
+        all_ips=("10.0.0.12",),
+        chassis_mac=ap2_mac,
+        own_macs=(ap2_mac,),
+        role="ap",
+        vendor="Ubiquiti",
+        model="U6+",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.0.12", "AP2", "U6+", ".2"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(1, "br0", "br0", None, "up", None, 209),
+                    (MacEntry(sw_mac, None, ("10.0.0.1",), "arp"),),
+                ),
+            ),
+            sources_used=("arp",),
+        ),
+        neighbors=(),
+        depth=1,
+    )
+
+    links, segments, _ = infer_topology_links([sw, ap1, ap2], ())
+    assert segments == ()
+    pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
+    assert pairs == {("AP1", "SW-HALL"), ("AP2", "SW-HALL")}

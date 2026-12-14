@@ -82,7 +82,16 @@ _DEFAULT_INFRA_ARP_VENDORS = (
 )
 _SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _LOCAL_IDENTITY_IF_TYPES = frozenset({6, 117, 135, 161, 209})
-_BRIDGE_SVI_IF_TYPES = frozenset({209})
+_BRIDGE_SVI_IF_TYPES = frozenset({53, 135, 136, 209})
+_SVI_PORT_NAME_RE = re.compile(
+    r"^(?:vlan[-_ ]?interface|vlan\d|br[-_]|bridge|lo\b)", re.IGNORECASE
+)
+
+
+def _is_svi_interface(port_name: str, if_type: int | None) -> bool:
+    return (if_type in _BRIDGE_SVI_IF_TYPES) or bool(
+        _SVI_PORT_NAME_RE.match(port_name or "")
+    )
 _SWITCH_KEYWORDS = ("swos", "crs", "css", "catalyst", "procurve", "switch")
 _AP_KEYWORDS = (
     "rbwap",
@@ -623,7 +632,9 @@ def _collect_observations(
                 if nbr.remote_port:
                     remote_port_hint.setdefault((u, peer), nbr.remote_port)
 
-            if if_type_by_name.get(nbr.local_port_name) in _BRIDGE_SVI_IF_TYPES:
+            if _is_svi_interface(
+                nbr.local_port_name, if_type_by_name.get(nbr.local_port_name)
+            ):
                 nbr_svi_ports_for_peer[peer].append((nbr.local_port_name, nbr.protocol))
             else:
                 nbr_phys_ports_for_peer[peer].append((nbr.local_port_name, nbr.protocol))
@@ -655,7 +666,7 @@ def _collect_observations(
                     peer in non_svi_seen_peers
                     and (
                         peer in l2_seen_peers
-                        or if_type_by_name.get(p_name) in _BRIDGE_SVI_IF_TYPES
+                        or _is_svi_interface(p_name, if_type_by_name.get(p_name))
                     )
                 ):
                     continue

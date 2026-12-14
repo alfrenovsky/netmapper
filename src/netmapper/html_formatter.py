@@ -279,6 +279,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     margin: 0;
     font-size: 14px;
     word-break: break-word;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .inspector-icon {
+    width: 22px;
+    height: 22px;
+    flex: 0 0 auto;
+    display: inline-block;
   }
   .inspector-body {
     flex: 1;
@@ -919,8 +928,32 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       .replace(/"/g, "&quot;");
   }
 
+  function roleIconSvg(role) {
+    const bg = (ROLE_COLORS[role] || ROLE_COLORS.device)[0];
+    let inner = '<rect x="5" y="7" width="14" height="10" rx="2" fill="none" stroke="#fff" stroke-width="1.8"/>';
+    if (role === "router") {
+      inner = '<circle cx="12" cy="12" r="6" fill="none" stroke="#fff" stroke-width="1.8"/><path d="M12 6v12M6 12h12" stroke="#fff" stroke-width="1.5"/>';
+    } else if (role === "switch") {
+      inner = '<path d="M6 9h10M14 6l3 3-3 3M18 15H8M10 12l-3 3 3 3" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';
+    } else if (role === "ap") {
+      inner = '<path d="M6.5 10.5a8 8 0 0 1 11 0M9 13.5a4.5 4.5 0 0 1 6 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="17" r="1.4" fill="#fff"/>';
+    } else if (role === "unmanaged") {
+      inner = '<rect x="5" y="8" width="14" height="8" rx="1.5" fill="none" stroke="#fff" stroke-width="1.7"/><circle cx="8.5" cy="12" r="1" fill="#fff"/><circle cx="12" cy="12" r="1" fill="#fff"/><circle cx="15.5" cy="12" r="1" fill="#fff"/>';
+    } else if (role === "endpoint") {
+      inner = '<rect x="6" y="6" width="12" height="8.5" rx="1.5" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M9 17.5h6M12 14.5v3" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>';
+    } else if (role === "unreachable") {
+      inner = '<path d="M12 6.5L18.5 17.5h-13z" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 10.5v3.5" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="15.8" r=".9" fill="#fff"/>';
+    }
+    const fill = role === "unreachable" ? "#dc2626" : bg;
+    return '<svg class="inspector-icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="' + fill + '"/>' + inner + '</svg>';
+  }
+
+  function setInspectorTitle(text, role) {
+    inspectorTitle.innerHTML = roleIconSvg(role || "device") + '<span>' + escHtml(text) + '</span>';
+  }
+
   function showPinnedInspector(pin) {
-    inspectorTitle.textContent = pin.label || pin.mac;
+    setInspectorTitle(pin.label || pin.mac, "endpoint");
     inspectorBody.innerHTML =
       '<div class="meta-grid">' +
       '<div class="meta-key">MAC</div><div class="meta-val">' + escHtml(pin.mac) + '</div>' +
@@ -945,7 +978,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return;
     }
     if (node.kind === "unmanaged") {
-      inspectorTitle.textContent = node.id + " (Unmanaged Segment)";
+      setInspectorTitle(node.id + " (Unmanaged Segment)", "unmanaged");
       const rows = (node.raw.members || []).map((m) => "<li>" + escHtml(m.device_id + " : " + m.port) + "</li>").join("");
       inspectorBody.innerHTML = '<div class="section-title">Connected Ports</div><ul>' + rows + '</ul>';
       inspectorEl.classList.remove("hidden");
@@ -953,7 +986,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     const dev = node.raw;
-    inspectorTitle.textContent = dev.device_id;
+    setInspectorTitle(dev.device_id, dev.role || "device");
     let htmlStr =
       '<div class="meta-grid">' +
       '<div class="meta-key">Role</div><div class="meta-val">' + escHtml(dev.role) + '</div>' +
@@ -1056,7 +1089,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const list = data.unreachable || [];
     const inIframe = window.parent !== window;
     const pollable = list.filter((u) => !!u.host);
-    inspectorTitle.textContent = "Unreachable Neighbors (" + list.length + ")";
+    setInspectorTitle("Unreachable Neighbors (" + list.length + ")", "unreachable");
     let htmlStr = "";
     if (inIframe && pollable.length > 0) {
       htmlStr += '<div class="retry-bar"><span style="color:var(--muted);">' + pollable.length + ' with IP</span>' +

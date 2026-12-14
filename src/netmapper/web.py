@@ -271,6 +271,7 @@ _INDEX_HTML = """<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>netmapper — Web Scanner</title>
+<link rel="icon" href="data:," />
 <style>
   :root {
     --bg: #0f172a;
@@ -324,7 +325,7 @@ _INDEX_HTML = """<!DOCTYPE html>
     width: 100%;
     padding: 12px;
     display: grid;
-    grid-template-columns: 350px 1fr;
+    grid-template-columns: 380px 1fr;
     gap: 12px;
     overflow: hidden;
   }
@@ -339,6 +340,19 @@ _INDEX_HTML = """<!DOCTYPE html>
     padding: 11px 13px;
   }
   .card h2 { margin: 0 0 8px; font-size: 14px; color: #f8fafc; }
+  details.card summary {
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    color: #f8fafc;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  details.card summary::after { content: "▸"; color: var(--muted); font-size: 12px; }
+  details.card[open] summary { margin-bottom: 8px; }
+  details.card[open] summary::after { content: "▾"; }
   .field {
     display: grid;
     grid-template-columns: 126px 1fr;
@@ -496,7 +510,7 @@ _INDEX_HTML = """<!DOCTYPE html>
         </div>
         <div class="field">
           <label for="scan-depth">Max Depth:</label>
-          <input id="scan-depth" type="number" min="0" placeholder="unlimited" />
+          <input id="scan-depth" type="number" min="0" placeholder="∞" />
         </div>
       </div>
       <div class="field field-top">
@@ -519,8 +533,8 @@ _INDEX_HTML = """<!DOCTYPE html>
       <div id="log-box" class="log-box">Ready.</div>
     </section>
 
-    <section class="card">
-      <h2>Basic Config (<code>project.env</code>)</h2>
+    <details class="card">
+      <summary><span>Basic Config (<code>project.env</code>)</span></summary>
       <div class="field">
         <label for="cfg-host">Host:</label>
         <input id="cfg-host" type="text" />
@@ -559,7 +573,7 @@ _INDEX_HTML = """<!DOCTYPE html>
         <button id="btn-save-cfg" class="secondary" type="button">Save to project.env</button>
         <span id="cfg-msg" class="msg"></span>
       </div>
-    </section>
+    </details>
   </div>
 
   <div class="content-col">

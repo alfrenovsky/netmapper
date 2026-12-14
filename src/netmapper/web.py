@@ -644,6 +644,8 @@ _INDEX_HTML = """<!DOCTYPE html>
     border-bottom: 1px solid #1e293b;
   }
   .log-entry:last-child { border-bottom: none; }
+  .log-entry.stale { opacity: 0.45; }
+  .log-entry.scanning-entry { color: #38bdf8; font-weight: 600; }
   .log-sub { color: var(--muted); }
   .files-list {
     flex: 0 0 auto;
@@ -813,9 +815,8 @@ function setStatus(state, text) {
   }
 }
 
-function appendEntry(title, lines) {
-  const row = document.createElement("div");
-  row.className = "log-entry";
+function fillEntryEl(row, title, lines) {
+  row.textContent = "";
   const l1 = document.createElement("div");
   l1.textContent = title;
   row.appendChild(l1);
@@ -826,22 +827,98 @@ function appendEntry(title, lines) {
     el.textContent = "   " + sub;
     row.appendChild(el);
   }
+}
+
+function insertBeforeScanning(row) {
+  const firstScanning = logBox.querySelector(".scanning-entry");
+  if (firstScanning) logBox.insertBefore(row, firstScanning);
+  else logBox.appendChild(row);
+}
+
+function appendEntry(title, lines) {
+  const row = document.createElement("div");
+  row.className = "log-entry";
+  fillEntryEl(row, title, lines);
+  insertBeforeScanning(row);
+  logBox.scrollTop = logBox.scrollHeight;
+  return row;
+}
+
+function addScanningName(rawLabel) {
+  const openIdx = rawLabel.lastIndexOf(" (");
+  const hasParen = openIdx > 0 && rawLabel.endsWith(")");
+  const nameOnly = (hasParen ? rawLabel.slice(0, openIdx) : rawLabel).trim();
+  const hostIp = (hasParen ? rawLabel.slice(openIdx + 2, -1) : rawLabel).trim();
+  if (!nameOnly) return;
+  const existing = Array.from(logBox.querySelectorAll(".scanning-entry")).find(
+    (el) => el.dataset.scanIp === hostIp || el.dataset.scanName === nameOnly
+  );
+  if (existing) {
+    logBox.appendChild(existing);
+    return;
+  }
+  const row = document.createElement("div");
+  row.className = "log-entry scanning-entry";
+  row.dataset.scanName = nameOnly;
+  row.dataset.scanIp = hostIp;
+  row.textContent = nameOnly;
   logBox.appendChild(row);
   logBox.scrollTop = logBox.scrollHeight;
+}
+
+function renderSavedDevicesList(topoJson, markStale) {
+  logBox.textContent = "";
+  const devs = (topoJson && topoJson.devices) || [];
+  for (const d of devs) {
+    const row = document.createElement("div");
+    row.className = "log-entry" + (markStale ? " stale" : "");
+    row.dataset.deviceId = d.device_id;
+    row.dataset.mgmtIp = d.mgmt_ip || "";
+    const hw = [d.role, [d.vendor, d.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+    const portsCount = (d.ports || []).length;
+    const macCount = d.mac_count || 0;
+    fillEntryEl(row, d.device_id, [
+      d.mgmt_ip || "-",
+      hw,
+      portsCount + " ports, " + macCount + " MACs",
+    ]);
+    logBox.appendChild(row);
+  }
+  if (!devs.length && !markStale) {
+    logBox.textContent = "Ready.";
+  }
 }
 
 function addDeviceLine(dev) {
   devCount += 1;
   devCountEl.textContent = String(devCount);
+  logBox.querySelectorAll(".scanning-entry").forEach((el) => {
+    if (
+      el.dataset.scanName === dev.device_id ||
+      el.dataset.scanIp === dev.mgmt_ip ||
+      el.dataset.scanName === dev.mgmt_ip
+    ) {
+      el.remove();
+    }
+  });
   const elapsed = ((Date.now() - scanStartMs) / 1000).toFixed(1) + "s";
   const parts = (dev.info || "").split(",").map((s) => s.trim()).filter(Boolean);
   const hwLine = parts.slice(0, 2).join(" · ");
   const countsLine = parts.slice(2).join(", ");
-  appendEntry(dev.device_id, [
-    dev.mgmt_ip + " · " + elapsed,
-    hwLine,
-    countsLine,
-  ]);
+  const lines = [dev.mgmt_ip + " · " + elapsed, hwLine, countsLine];
+  const existing = Array.from(logBox.querySelectorAll(".log-entry:not(.scanning-entry)")).find(
+    (el) => el.dataset.deviceId === dev.device_id
+  );
+  if (existing) {
+    existing.classList.remove("stale");
+    existing.dataset.mgmtIp = dev.mgmt_ip || "";
+    fillEntryEl(existing, dev.device_id, lines);
+    logBox.scrollTop = logBox.scrollHeight;
+  } else {
+    const row = appendEntry(dev.device_id, lines);
+    row.dataset.deviceId = dev.device_id;
+    row.dataset.mgmtIp = dev.mgmt_ip || "";
+  }
 }
 
 async function loadConfig() {
@@ -959,7 +1036,14 @@ async function loadFiles(preferredHtml, opts) {
   if (hasJson) {
     fetch("/data/" + encodeURIComponent(jsonFile) + "?t=" + Date.now())
       .then((r) => (r.ok ? r.json() : null))
-      .then((j) => { if (j) previousTopoJson = j; })
+      .then((j) => {
+        if (!j) return;
+        previousTopoJson = j;
+        if (!isScanning && logBox.textContent.trim() === "Ready.") {
+          renderSavedDevicesList(j, false);
+          devCountEl.textContent = String((j.devices || []).length);
+        }
+      })
       .catch(() => {});
   }
 }
@@ -1000,9 +1084,8 @@ function connectStream(jobId) {
     if (line.startsWith("Scanning ")) {
       line = line.slice(9);
       if (line.endsWith("...")) line = line.slice(0, -3);
+      addScanningName(line);
       sendHighlight([line]);
-      if (logBox.children.length > 0) return;
-      appendEntry(line, []);
     } else {
       appendEntry(line, []);
     }
@@ -1020,6 +1103,8 @@ function connectStream(jobId) {
     const d = JSON.parse(ev.data);
     activeSource.close();
     activeSource = null;
+    logBox.querySelectorAll(".scanning-entry").forEach((el) => el.remove());
+    logBox.querySelectorAll(".log-entry.stale").forEach((el) => el.classList.remove("stale"));
     if (d.status === "done") {
       setStatus("done", "done");
     } else if (d.status === "stopped") {
@@ -1075,7 +1160,11 @@ btnScan.addEventListener("click", async () => {
   devCount = 0;
   devCountEl.textContent = "0";
   scanStartMs = Date.now();
-  logBox.textContent = "";
+  if (previousTopoJson && (previousTopoJson.devices || []).length) {
+    renderSavedDevicesList(previousTopoJson, true);
+  } else {
+    logBox.textContent = "";
+  }
   btnScan.disabled = true;
   setStatus("running", "scanning...");
   if (!topoFrame.hidden && frameLoaded && previousTopoJson && topoFrame.contentWindow) {

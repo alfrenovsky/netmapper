@@ -751,17 +751,18 @@ function setStatus(state, text) {
   }
 }
 
-function appendEntry(title, subtitle) {
+function appendEntry(title, lines) {
   const row = document.createElement("div");
   row.className = "log-entry";
   const l1 = document.createElement("div");
   l1.textContent = title;
   row.appendChild(l1);
-  if (subtitle) {
-    const l2 = document.createElement("div");
-    l2.className = "log-sub";
-    l2.textContent = subtitle;
-    row.appendChild(l2);
+  for (const sub of lines || []) {
+    if (!sub) continue;
+    const el = document.createElement("div");
+    el.className = "log-sub";
+    el.textContent = "   " + sub;
+    row.appendChild(el);
   }
   logBox.appendChild(row);
   logBox.scrollTop = logBox.scrollHeight;
@@ -771,8 +772,14 @@ function addDeviceLine(dev) {
   devCount += 1;
   devCountEl.textContent = String(devCount);
   const elapsed = ((Date.now() - scanStartMs) / 1000).toFixed(1) + "s";
-  const detail = dev.mgmt_ip + " - " + elapsed + (dev.info ? " - " + dev.info : "");
-  appendEntry(dev.device_id, "   " + detail);
+  const parts = (dev.info || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const hwLine = parts.slice(0, 2).join(" · ");
+  const countsLine = parts.slice(2).join(", ");
+  appendEntry(dev.device_id, [
+    dev.mgmt_ip + " · " + elapsed,
+    hwLine,
+    countsLine,
+  ]);
 }
 
 async function loadConfig() {
@@ -831,9 +838,9 @@ function connectStream(jobId) {
       line = line.slice(9);
       if (line.endsWith("...")) line = line.slice(0, -3);
       if (logBox.children.length > 0) return;
-      appendEntry(line, null);
+      appendEntry(line, []);
     } else {
-      appendEntry(line, null);
+      appendEntry(line, []);
     }
   });
   activeSource.addEventListener("device", (ev) => {

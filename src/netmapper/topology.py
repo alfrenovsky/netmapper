@@ -1357,7 +1357,7 @@ def crawl_topology(
             meta_parts = [added.role]
             if hw:
                 meta_parts.append(hw)
-            meta_parts.append(f"{len(added.discovery.ports)}p/{mac_total}m")
+            meta_parts.append(f"{len(added.discovery.ports)} ports, {mac_total} MACs")
             _progress_log(
                 show_progress and not debug,
                 err_stream,

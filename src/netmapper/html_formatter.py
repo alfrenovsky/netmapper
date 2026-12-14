@@ -196,6 +196,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     stroke: #ec4899 !important;
     stroke-width: 3.5;
   }
+  @keyframes scanPulse {
+    0%, 100% { stroke-width: 4; filter: drop-shadow(0 0 6px #22d3ee); }
+    50% { stroke-width: 2.5; filter: drop-shadow(0 0 2px #22d3ee); }
+  }
+  .node-group.scanning .node-box {
+    stroke: #22d3ee !important;
+    animation: scanPulse 1.1s ease-in-out infinite;
+  }
   .node-group.dimmed { opacity: 0.25; }
   .node-text {
     fill: #ffffff;
@@ -400,6 +408,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   // State
   let layoutMode = "tree";
   const collapsed = new Set();
+  let collapseApsActive = false;
+  const scanningTargets = new Set();
   let selectedId = null;
   let searchQuery = "";
   let searchHits = new Set();
@@ -581,6 +591,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     for (const id of Array.from(collapsed)) {
       if (!nodesById.has(id)) collapsed.delete(id);
     }
+    if (collapseApsActive) {
+      applyCollapseAps();
+    }
     if (selectedId && !nodesById.has(selectedId)) {
       selectedId = null;
       inspectorEl.classList.add("hidden");
@@ -755,6 +768,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
       let cls = "node-group";
       if (id === selectedId) cls += " selected";
+      if (isNodeScanning(node)) cls += " scanning";
       if (searchHits.has(id)) cls += " search-hit";
       else if (searchQuery && !searchHits.has(id)) cls += " dimmed";
       g.setAttribute("class", cls);
@@ -967,18 +981,34 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   document.getElementById("btn-layout-tree").addEventListener("click", () => setLayoutButton("btn-layout-tree", "tree"));
   document.getElementById("btn-layout-tb").addEventListener("click", () => setLayoutButton("btn-layout-tb", "tree-tb"));
   document.getElementById("btn-layout-radial").addEventListener("click", () => setLayoutButton("btn-layout-radial", "radial"));
-  document.getElementById("btn-collapse-aps").addEventListener("click", () => {
-    autoExpandedForSearch.clear();
-    collapsed.clear();
+  function applyCollapseAps() {
     for (const [id, n] of nodesById.entries()) {
-      if (n.children.some((c) => nodesById.get(c).role === "ap")) {
+      if (n.children.some((c) => nodesById.get(c) && nodesById.get(c).role === "ap")) {
         collapsed.add(id);
       }
     }
+  }
+  function isNodeScanning(node) {
+    if (!scanningTargets.size) return false;
+    if (scanningTargets.has(node.id)) return true;
+    if (node.kind === "device" && node.raw) {
+      if (node.raw.mgmt_ip && scanningTargets.has(node.raw.mgmt_ip)) return true;
+      if ((node.raw.all_ips || []).some((ip) => scanningTargets.has(ip))) return true;
+    }
+    return false;
+  }
+  document.getElementById("btn-collapse-aps").addEventListener("click", (ev) => {
+    collapseApsActive = true;
+    ev.currentTarget.classList.add("active");
+    autoExpandedForSearch.clear();
+    collapsed.clear();
+    applyCollapseAps();
     render();
     fitToView();
   });
   document.getElementById("btn-expand-all").addEventListener("click", () => {
+    collapseApsActive = false;
+    document.getElementById("btn-collapse-aps").classList.remove("active");
     autoExpandedForSearch.clear();
     collapsed.clear();
     render();
@@ -1107,7 +1137,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }, { passive: false });
 
   window.addEventListener("message", (ev) => {
-    if (!ev.data || ev.data.type !== "netmapper-update" || !ev.data.data) return;
+    if (!ev.data) return;
+    if (ev.data.type === "netmapper-highlight") {
+      scanningTargets.clear();
+      for (const t of ev.data.targets || []) scanningTargets.add(t);
+      render();
+      applyTransform();
+      return;
+    }
+    if (ev.data.type !== "netmapper-update" || !ev.data.data) return;
+    if (Array.isArray(ev.data.scanningTargets)) {
+      scanningTargets.clear();
+      for (const t of ev.data.scanningTargets) scanningTargets.add(t);
+    }
     rebuildGraph(ev.data.data);
     applySearch();
     if (selectedId && nodesById.has(selectedId) && !inspectorEl.classList.contains("hidden")) {

@@ -776,6 +776,17 @@ let isScanning = false;
 let loadedHtmlFile = null;
 let frameLoaded = false;
 let previousTopoJson = null;
+let scanningTargets = [];
+
+function sendHighlight(targets) {
+  scanningTargets = targets || [];
+  if (!topoFrame.hidden && frameLoaded && topoFrame.contentWindow) {
+    topoFrame.contentWindow.postMessage(
+      { type: "netmapper-highlight", targets: scanningTargets },
+      "*"
+    );
+  }
+}
 
 topoFrame.addEventListener("load", () => {
   frameLoaded = !topoFrame.hidden && topoFrame.src !== "about:blank";
@@ -927,7 +938,7 @@ async function loadFiles(preferredHtml, opts) {
           previousTopoJson = payload;
         }
         topoFrame.contentWindow.postMessage(
-          { type: "netmapper-update", data: payload },
+          { type: "netmapper-update", data: payload, scanningTargets },
           "*"
         );
         return;
@@ -984,6 +995,7 @@ function connectStream(jobId) {
     if (line.startsWith("Scanning ")) {
       line = line.slice(9);
       if (line.endsWith("...")) line = line.slice(0, -3);
+      sendHighlight([line]);
       if (logBox.children.length > 0) return;
       appendEntry(line, []);
     } else {
@@ -991,7 +1003,9 @@ function connectStream(jobId) {
     }
   });
   activeSource.addEventListener("device", (ev) => {
-    addDeviceLine(JSON.parse(ev.data));
+    const dev = JSON.parse(ev.data);
+    addDeviceLine(dev);
+    sendHighlight([dev.device_id, dev.mgmt_ip].filter(Boolean));
   });
   activeSource.addEventListener("file", (ev) => {
     const d = JSON.parse(ev.data);
@@ -1010,6 +1024,7 @@ function connectStream(jobId) {
       setStatus("error", "error (" + d.exit_code + ")");
     }
     const htmlOut = (d.outputs || []).find((n) => n.endsWith(".html"));
+    sendHighlight([]);
     loadFiles(htmlOut, { final: d.status === "done" });
   });
 }

@@ -423,6 +423,8 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "const identityHits = [];" in rendered
     assert "function rebuildGraph(newData)" in rendered
     assert "netmapper-update" in rendered
+    assert "netmapper-highlight" in rendered
+    assert "collapseApsActive" in rendered
 
 
 def test_show_community_in_table_and_json() -> None:

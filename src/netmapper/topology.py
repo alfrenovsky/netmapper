@@ -200,6 +200,16 @@ class TopologyMap:
     pinned_macs: tuple[PinnedMac, ...] = ()
 
 
+def _is_infra_vendor_mac(
+    mac: str, vendors: Sequence[str] = _DEFAULT_INFRA_ARP_VENDORS
+) -> bool:
+    mac_vendor = lookup_mac_vendor(mac)
+    if not mac_vendor:
+        return False
+    norm_vendor = re.sub(r"[^a-z0-9]+", "", mac_vendor.lower())
+    return any(tok in norm_vendor for tok in vendors)
+
+
 def _is_pollable_ip(value: str | None) -> bool:
     if not value:
         return False
@@ -1148,6 +1158,7 @@ def crawl_topology(
     l2_only_neighbors: dict[str, UnreachableNeighbor] = {}
 
     # Track queued candidate provenance: host -> (seen_on_device_id, seen_on_port, neighbor_entry)
+    mac_to_arp_ips: dict[str, list[str]] = {}
     frontier: list[tuple[str, str | None, str | None, NeighborEntry | None]] = [
         (seed, None, None, None) for seed in seeds
     ]
@@ -1212,6 +1223,13 @@ def crawl_topology(
         for mac in dev.own_macs:
             mac_to_idx[mac] = idx
             known_macs.add(mac)
+        for port in dev.discovery.ports:
+            for entry in port.entries:
+                if entry.ips:
+                    ips_list = mac_to_arp_ips.setdefault(entry.mac, [])
+                    for ip in entry.ips:
+                        if _is_pollable_ip(ip) and ip not in ips_list:
+                            ips_list.append(ip)
         return dev
 
     def _enqueue_neighbors(
@@ -1228,6 +1246,25 @@ def crawl_topology(
                 visited_hosts.add(nbr.remote_ip)
                 next_frontier.append((nbr.remote_ip, dev.device_id, port_label, nbr))
             elif nbr.remote_mac:
+                is_named_or_infra = bool(
+                    nbr.remote_name
+                    or nbr.remote_platform
+                    or _is_infra_vendor_mac(nbr.remote_mac)
+                )
+                if not is_named_or_infra:
+                    continue
+                arp_ip = next(
+                    (
+                        ip
+                        for ip in mac_to_arp_ips.get(nbr.remote_mac, ())
+                        if ip not in visited_hosts
+                    ),
+                    None,
+                )
+                if arp_ip is not None:
+                    visited_hosts.add(arp_ip)
+                    next_frontier.append((arp_ip, dev.device_id, port_label, nbr))
+                    continue
                 l2_only_neighbors.setdefault(
                     nbr.remote_mac,
                     UnreachableNeighbor(
@@ -1571,17 +1608,10 @@ def crawl_topology(
                     for entry in port.entries:
                         if entry.mac in known_macs:
                             continue
-                        if active_arp_vendors:
-                            mac_vendor = lookup_mac_vendor(entry.mac)
-                            if not mac_vendor:
-                                continue
-                            norm_vendor = re.sub(
-                                r"[^a-z0-9]+", "", mac_vendor.lower()
-                            )
-                            if not any(
-                                tok in norm_vendor for tok in active_arp_vendors
-                            ):
-                                continue
+                        if active_arp_vendors and not _is_infra_vendor_mac(
+                            entry.mac, active_arp_vendors
+                        ):
+                            continue
                         for ip in entry.ips:
                             if (
                                 ip in visited_hosts

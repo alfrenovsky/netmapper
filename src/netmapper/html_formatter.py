@@ -406,6 +406,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <button id="btn-layout-tree" class="active" type="button">Tree (LR)</button>
       <button id="btn-layout-tb" type="button">Tree (TB)</button>
       <button id="btn-layout-radial" type="button">Radial</button>
+      <button id="btn-layout-force" type="button">Force</button>
+      <button id="btn-layout-tiered" type="button">Tiered</button>
     </div>
     <div class="btn-group" role="group" aria-label="Collapse controls">
       <button id="btn-collapse-aps" type="button">Collapse APs</button>
@@ -746,8 +748,37 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     return { w, h };
   }
 
-  function computePositions(visible) {
+  function computePositions(visible, edges) {
     const pos = new Map();
+    if (layoutMode === "tiered") {
+      const tiers = ["router", "switch", "unmanaged", "device", "ap", "endpoint"];
+      const byRole = new Map(tiers.map((r) => [r, []]));
+      for (const id of visible) {
+        const n = nodesById.get(id);
+        const r = byRole.has(n.role) ? n.role : "device";
+        byRole.get(r).push(id);
+      }
+      const COL_GAP = 290;
+      const ROW_GAP = 95;
+      const TIER_GAP = 70;
+      let curY = 0;
+      for (const r of tiers) {
+        const list = byRole.get(r);
+        if (!list.length) continue;
+        list.sort((a, b) => a.localeCompare(b));
+        const maxCols = Math.min(8, Math.max(1, Math.ceil(Math.sqrt(list.length * 1.8))));
+        for (let i = 0; i < list.length; i += maxCols) {
+          const row = list.slice(i, i + maxCols);
+          const startX = -((row.length - 1) * COL_GAP) / 2;
+          row.forEach((id, idx) => {
+            pos.set(id, { x: startX + idx * COL_GAP, y: curY });
+          });
+          curY += ROW_GAP;
+        }
+        curY += TIER_GAP;
+      }
+      return pos;
+    }
     if (layoutMode === "tree" || layoutMode === "tree-tb") {
       let nextSlot = 0;
       const ROW_GAP = layoutMode === "tree" ? 86 : 155;
@@ -810,6 +841,66 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         placeRadial(r, rootIds.length > 1 ? 1 : 0, curA, curA + span);
         curA += span;
       }
+      if (layoutMode === "force") {
+        const ids = Array.from(visible);
+        const nCount = ids.length;
+        if (nCount > 1) {
+          const k = 250;
+          const k2 = k * k;
+          const disp = new Map();
+          const iters = nCount > 150 ? 55 : 90;
+          for (let it = 0; it < iters; it++) {
+            const temp = 220 * (1 - it / iters) + 6;
+            for (const id of ids) disp.set(id, { x: 0, y: 0 });
+            for (let i = 0; i < nCount; i++) {
+              const u = ids[i];
+              const pu = pos.get(u);
+              const du = disp.get(u);
+              for (let j = i + 1; j < nCount; j++) {
+                const v = ids[j];
+                const pv = pos.get(v);
+                let dx = pu.x - pv.x;
+                let dy = pu.y - pv.y;
+                const d2 = dx * dx + dy * dy + 0.01;
+                const d = Math.sqrt(d2);
+                const f = k2 / d;
+                const fx = (dx / d) * f;
+                const fy = (dy / d) * f;
+                du.x += fx;
+                du.y += fy;
+                const dv = disp.get(v);
+                dv.x -= fx;
+                dv.y -= fy;
+              }
+            }
+            for (const e of edges || []) {
+              const pu = pos.get(e.src);
+              const pv = pos.get(e.dst);
+              if (!pu || !pv) continue;
+              const dx = pu.x - pv.x;
+              const dy = pu.y - pv.y;
+              const d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+              const f = (d * d) / k;
+              const fx = (dx / d) * f;
+              const fy = (dy / d) * f;
+              disp.get(e.src).x -= fx;
+              disp.get(e.src).y -= fy;
+              disp.get(e.dst).x += fx;
+              disp.get(e.dst).y += fy;
+            }
+            for (const id of ids) {
+              const p = pos.get(id);
+              const d = disp.get(id);
+              d.x -= p.x * 0.05;
+              d.y -= p.y * 0.05;
+              const mag = Math.sqrt(d.x * d.x + d.y * d.y) || 1;
+              const step = Math.min(mag, temp);
+              p.x += (d.x / mag) * step;
+              p.y += (d.y / mag) * step;
+            }
+          }
+        }
+      }
     }
     return pos;
   }
@@ -818,7 +909,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   function render() {
     const { visible, edges, hiddenCount } = getVisibleSubtree();
-    const pos = computePositions(visible);
+    const pos = computePositions(visible, edges);
     lastPositions = pos;
 
     edgesLayer.innerHTML = "";
@@ -1196,7 +1287,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   // Toolbar bindings
   function setLayoutButton(activeId, mode) {
     layoutMode = mode;
-    for (const id of ["btn-layout-tree", "btn-layout-tb", "btn-layout-radial"]) {
+    for (const id of ["btn-layout-tree", "btn-layout-tb", "btn-layout-radial", "btn-layout-force", "btn-layout-tiered"]) {
       document.getElementById(id).classList.toggle("active", id === activeId);
     }
     render();
@@ -1205,6 +1296,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   document.getElementById("btn-layout-tree").addEventListener("click", () => setLayoutButton("btn-layout-tree", "tree"));
   document.getElementById("btn-layout-tb").addEventListener("click", () => setLayoutButton("btn-layout-tb", "tree-tb"));
   document.getElementById("btn-layout-radial").addEventListener("click", () => setLayoutButton("btn-layout-radial", "radial"));
+  document.getElementById("btn-layout-force").addEventListener("click", () => setLayoutButton("btn-layout-force", "force"));
+  document.getElementById("btn-layout-tiered").addEventListener("click", () => setLayoutButton("btn-layout-tiered", "tiered"));
   function applyCollapseAps() {
     for (const [id, n] of nodesById.entries()) {
       if (n.children.some((c) => nodesById.get(c) && nodesById.get(c).role === "ap")) {

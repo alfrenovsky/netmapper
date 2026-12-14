@@ -393,21 +393,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     cursor: pointer;
   }
   .mac-jump-btn:hover { background: #dbeafe; }
-  .mac-popover {
-    position: fixed;
-    z-index: 9999;
-    pointer-events: none;
-    background: #0f172a;
-    color: #f8fafc;
-    border-radius: 6px;
-    padding: 7px 10px;
-    font-size: 11px;
-    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.3);
-    max-width: 300px;
-  }
-  .mac-popover.hidden { display: none; }
-  .mac-popover .mac-detail-k { color: #94a3b8; }
-  .mac-popover .mac-detail-v { color: #f8fafc; }
 </style>
 </head>
 <body>
@@ -461,7 +446,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     </aside>
   </div>
 </div>
-<div id="mac-popover" class="mac-popover hidden"></div>
 
 <script id="netmapper-data" type="application/json">__TOPOLOGY_JSON__</script>
 <script>
@@ -484,8 +468,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const ipToHostname = new Map();
   const rdnsCache = new Map();
   const rdnsPending = new Set();
-  const macPopover = document.getElementById("mac-popover");
-  let hoveredMacRow = null;
 
   // State
   let layoutMode = "tree";
@@ -1123,20 +1105,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       el.addEventListener("click", () => el.parentElement.classList.toggle("open"));
     });
     inspectorBody.querySelectorAll(".mac-row[data-mac]").forEach((row) => {
-      row.addEventListener("mouseenter", (ev) => {
-        hoveredMacRow = row;
-        requestRdnsForRow(row);
-        showMacPopover(row, ev.clientX, ev.clientY);
-      });
-      row.addEventListener("mousemove", (ev) => {
-        if (hoveredMacRow === row) positionMacPopover(ev.clientX, ev.clientY);
-      });
-      row.addEventListener("mouseleave", () => {
-        if (hoveredMacRow === row) {
-          hoveredMacRow = null;
-          macPopover.classList.add("hidden");
-        }
-      });
       row.addEventListener("click", (ev) => {
         ev.stopPropagation();
         requestRdnsForRow(row);
@@ -1214,25 +1182,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         });
       }
     }
-  }
-
-  function positionMacPopover(cx, cy) {
-    const pad = 12;
-    const rect = macPopover.getBoundingClientRect();
-    const left = Math.max(8, Math.min(cx - rect.width - pad, window.innerWidth - rect.width - 8));
-    const top = Math.max(8, Math.min(cy + pad, window.innerHeight - rect.height - 8));
-    macPopover.style.left = left + "px";
-    macPopover.style.top = top + "px";
-  }
-
-  function showMacPopover(row, cx, cy) {
-    macPopover.dataset.mac = row.dataset.mac || "";
-    macPopover.dataset.ips = row.dataset.ips || "";
-    macPopover.dataset.vlan = row.dataset.vlan || "";
-    macPopover.dataset.source = row.dataset.source || "";
-    populateMacDetailEl(macPopover, false);
-    macPopover.classList.remove("hidden");
-    positionMacPopover(cx, cy);
   }
 
   // Toolbar bindings
@@ -1481,9 +1430,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       for (const [ip, host] of Object.entries(map)) {
         rdnsPending.delete(ip);
         rdnsCache.set(ip, host || null);
-      }
-      if (!macPopover.classList.contains("hidden")) {
-        populateMacDetailEl(macPopover, false);
       }
       inspectorBody.querySelectorAll(".mac-detail").forEach((el) => populateMacDetailEl(el, true));
       return;

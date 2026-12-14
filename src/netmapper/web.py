@@ -711,7 +711,6 @@ _INDEX_HTML = """<!DOCTYPE html>
         <h2>Topology Results</h2>
         <button id="btn-clear-data" class="danger" type="button">Delete All Data</button>
       </div>
-      <div id="files-list" class="files-list"></div>
       <iframe id="topo-frame" title="Topology preview" hidden></iframe>
     </section>
   </div>
@@ -722,7 +721,6 @@ const scanMsg = document.getElementById("scan-msg");
 const devCountEl = document.getElementById("dev-count");
 const devicesGrid = document.getElementById("devices-grid");
 const logBox = document.getElementById("log-box");
-const filesList = document.getElementById("files-list");
 const topoFrame = document.getElementById("topo-frame");
 
 let activeSource = null;
@@ -767,16 +765,10 @@ async function loadConfig() {
 async function loadFiles(preferredHtml) {
   const res = await fetch("/api/files");
   const data = await res.json();
-  filesList.innerHTML = "";
   let htmlFile = preferredHtml || null;
-  for (const f of data.files || []) {
-    const a = document.createElement("a");
-    a.className = "file-link";
-    a.href = "/data/" + encodeURIComponent(f.name);
-    a.target = "_blank";
-    a.textContent = f.name;
-    filesList.appendChild(a);
-    if (!htmlFile && f.name.endsWith("_topology.html")) htmlFile = f.name;
+  if (!htmlFile) {
+    const found = (data.files || []).find((f) => f.name.endsWith("_topology.html"));
+    if (found) htmlFile = found.name;
   }
   if (htmlFile) {
     topoFrame.hidden = false;

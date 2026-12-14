@@ -166,6 +166,7 @@ By default, `netmapper map` dumps the output directly inside `/app/data` (host `
 Start the Flask web dashboard to edit basic `project.env` settings, launch scans, watch discovered devices stream in real time, and view/download topology maps at `http://localhost:5000`:
 
 ```bash
+cp docker-compose.override.yml.sample docker-compose.override.yml
 docker compose up web
 ```
 

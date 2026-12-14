@@ -1,0 +1,5 @@
+# Copy to docker-compose.override.yml (git-ignored) to publish the web UI port.
+services:
+  web:
+    ports:
+      - "${NETMAPPER_WEB_PORT:-5000}:5000"

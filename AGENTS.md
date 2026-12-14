@@ -45,6 +45,7 @@ Containerized SNMP network topology and per-port MAC address discovery CLI runni
 ├── AGENTS.md                  # Architecture, workflows, and agent contribution guidelines
 ├── README.md                  # Setup, configuration, and usage documentation
 ├── docker-compose.yml         # Primary Compose service definition (loads project.env)
+├── docker-compose.override.yml.sample # Committed Compose override template (ports)
 ├── netmapper.sh                 # Docker Compose launcher script (host UID/GID mapping, auto-build, --test)
 ├── project.env                # Active target & SNMP credentials (git-ignored, never committed)
 ├── project.env.sample         # Committed environment template with generic placeholders

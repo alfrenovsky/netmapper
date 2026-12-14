@@ -1,8 +1,9 @@
-# Environment files (project.env must never be committed)
+# Environment and local Compose override files (never committed)
 *.env
 .env
 .env.*
 !*.env.sample
+docker-compose.override.yml
 
 # Local runtime/export data
 data/

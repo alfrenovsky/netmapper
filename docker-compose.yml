@@ -1,20 +1,4 @@
 services:
-  netmapper:
-    build:
-      context: .
-      dockerfile: build/netmapper/Dockerfile
-    image: netmapper:local
-    environment:
-      PYTHONDONTWRITEBYTECODE: "1"
-    env_file:
-      - path: ./project.env
-        required: false
-    volumes:
-      - ./src:/app/src:ro
-      - ./tests:/app/tests:ro
-      - ./pyproject.toml:/app/pyproject.toml:ro
-      - ./data/netmapper:/app/data
-
   web:
     build:
       context: .

@@ -117,11 +117,11 @@ docker compose build
 ./netmapper.sh map --format all --save-per-device --show-community --debug
 ./netmapper.sh map --format all --mac 00:80:91:00:00:01=Toshiba-Printer
 ./netmapper.sh map --switches-only --probe-arp
-docker compose run --rm netmapper map --format all
+docker compose run --rm web map --format all
 
 # 4. Run test suite inside the container
 ./netmapper.sh --test
-docker compose run --rm --entrypoint pytest netmapper -o cache_dir=/tmp/pytest_cache -v
+docker compose run --rm --entrypoint pytest web -o cache_dir=/tmp/pytest_cache -v
 ```
 
 ---

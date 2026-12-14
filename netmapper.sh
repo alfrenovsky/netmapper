@@ -41,11 +41,11 @@ if [ ! -t 1 ]; then
 fi
 
 if [ "$do_test" -eq 1 ]; then
-    exec docker compose "${run_args[@]}" --entrypoint pytest netmapper -o cache_dir=/tmp/pytest_cache -v "$@"
+    exec docker compose "${run_args[@]}" --entrypoint pytest web -o cache_dir=/tmp/pytest_cache -v "$@"
 fi
 
 if [ $# -eq 0 ]; then
     set -- --help
 fi
 
-exec docker compose "${run_args[@]}" netmapper "$@"
+exec docker compose "${run_args[@]}" web "$@"

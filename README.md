@@ -174,8 +174,8 @@ docker compose up web
 
 ```bash
 docker compose build
-docker compose run --rm netmapper map --format all --save-per-device
-docker compose run --rm --entrypoint pytest netmapper -o cache_dir=/tmp/pytest_cache -v
+docker compose run --rm web map --format all --save-per-device
+docker compose run --rm --entrypoint pytest web -o cache_dir=/tmp/pytest_cache -v
 ```
 
 ---

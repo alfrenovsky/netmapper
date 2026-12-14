@@ -521,8 +521,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         : (dev.vendor || dev.model || "");
       const lines = [dev.device_id];
       if (hw) lines.push(hw);
-      lines.push(dev.mgmt_ip);
-      lines.push("(" + dev.mac_count + " MACs)");
+      lines.push(dev.mgmt_ip + " (" + dev.mac_count + " MACs)");
       nodesById.set(dev.device_id, {
         id: dev.device_id,
         kind: "device",

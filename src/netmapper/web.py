@@ -168,6 +168,7 @@ class ScanManager:
             "--format",
             "all",
             "--show-community",
+            "--live-html",
             "--data-dir",
             str(self.data_dir),
         ]

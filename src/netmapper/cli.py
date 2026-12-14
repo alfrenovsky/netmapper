@@ -294,6 +294,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also save individual per-device MAC JSON files under data-dir/devices/",
     )
+    map_group.add_argument(
+        "--live-html",
+        action="store_true",
+        help="Periodically rewrite the HTML topology file during crawl",
+    )
     _add_storage_and_debug_args(map_group)
 
     set_comm = subparsers.add_parser(
@@ -533,6 +538,41 @@ def _run_map(args: argparse.Namespace) -> int:
     if args.debug:
         print(f"[debug] config: {config!r}", file=sys.stderr)
 
+    data_dir = _resolve_data_dir(args)
+    live_html_path: Path | None = None
+    if args.live_html and not args.no_save:
+        if args.format == "all":
+            live_html_path = resolve_map_all_paths(
+                args.output,
+                data_dir=data_dir,
+                host=config.host,
+                no_save=args.no_save,
+            ).get("html")
+        elif args.format == "html":
+            live_html_path = resolve_output_path(
+                args.output,
+                data_dir=data_dir,
+                host=config.host,
+                fmt="html",
+                no_save=args.no_save,
+                suffix="topology",
+                extensions=_MAP_EXTENSIONS,
+            )
+
+    def _on_live_snapshot(partial_topo) -> None:  # type: ignore[no-untyped-def]
+        if live_html_path is None:
+            return
+        try:
+            live_html_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = live_html_path.with_name(f".{live_html_path.name}.tmp")
+            tmp_path.write_text(
+                format_topology_html(partial_topo), encoding="utf-8"
+            )
+            os.replace(tmp_path, live_html_path)
+            print(f"Saved output to {live_html_path}", file=sys.stderr, flush=True)
+        except OSError:
+            pass
+
     try:
         topo = crawl_topology(
             config,
@@ -547,13 +587,13 @@ def _run_map(args: argparse.Namespace) -> int:
             switches_only=args.switches_only,
             include_self=args.include_self,
             show_progress=not args.debug,
+            on_snapshot=_on_live_snapshot if live_html_path is not None else None,
             debug=args.debug,
         )
     except SnmpError as exc:
         print(f"SNMP error: {exc}", file=sys.stderr)
         return 1
 
-    data_dir = _resolve_data_dir(args)
     stdout_payload: str | None
     if args.format == "all":
         paths = resolve_map_all_paths(

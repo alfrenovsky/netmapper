@@ -1416,3 +1416,54 @@ def test_router_svi_arp_does_not_block_downstream_fdb_links() -> None:
     assert ("RTR", "SW1") in pairs
     assert ("SW1", "SW2") in pairs
     assert ("AP1", "SW2") in pairs
+
+
+def test_crawl_emits_live_snapshots_during_multihop_crawl() -> None:
+    rtr_mac = "aa:bb:cc:dd:ee:01"
+    sw_mac = "aa:bb:cc:dd:ee:02"
+    devices_by_host = {
+        "10.0.0.1": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CoreRouter"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(rtr_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "ether1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_LLDP_REM_CHASSIS_SUBTYPE: [SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_SUBTYPE}.0.1.1", "INTEGER", "4")],
+                OID_LLDP_LOC_PORT_ID: [SnmpVarBind(f"{OID_LLDP_LOC_PORT_ID}.1", "STRING", "ether1")],
+                OID_LLDP_REM_CHASSIS_ID: [SnmpVarBind(f"{OID_LLDP_REM_CHASSIS_ID}.0.1.1", "Hex-STRING", _mac_to_hex(sw_mac))],
+                OID_LLDP_REM_PORT_ID: [SnmpVarBind(f"{OID_LLDP_REM_PORT_ID}.0.1.1", "STRING", "SFP1")],
+                OID_LLDP_REM_SYS_NAME: [SnmpVarBind(f"{OID_LLDP_REM_SYS_NAME}.0.1.1", "STRING", "SW-1")],
+                OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE: [SnmpVarBind(f"{OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE}.0.1.1.1.4.10.0.0.2", "INTEGER", "1")],
+            },
+        },
+        "10.0.0.2": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "SW-1"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "SwOS CSS326"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.2"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex(sw_mac)
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "SFP1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+            },
+        },
+    }
+
+    snapshots: list[int] = []
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+        on_snapshot=lambda snap: snapshots.append(len(snap.devices)),
+    )
+    assert len(topo.devices) == 2
+    assert snapshots == [1, 2]

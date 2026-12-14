@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import sys
+import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1119,6 +1120,7 @@ def crawl_topology(
     switches_only: bool = False,
     include_self: bool = False,
     show_progress: bool = False,
+    on_snapshot: Callable[[TopologyMap], None] | None = None,
     debug: bool = False,
     stderr: TextIO | None = None,
 ) -> TopologyMap:
@@ -1259,6 +1261,82 @@ def crawl_topology(
             ),
         )
 
+    def _build_topology_map(*, include_pinned: bool) -> TopologyMap:
+        unreachable_macs = {
+            u.mac for u in unreachable_by_key.values() if u.mac is not None
+        }
+        all_unreachable = list(unreachable_by_key.values())
+        for mac, unreach in l2_only_neighbors.items():
+            if mac not in known_macs and mac not in unreachable_macs:
+                all_unreachable.append(unreach)
+
+        enriched = _enrich_and_prune_devices(crawled)
+        seed_idx = next(
+            (i for i, dev in enumerate(enriched) if base_config.host in dev.all_ips),
+            0,
+        )
+        disambiguated, seed_device_id = _disambiguate_device_ids(
+            enriched, seed_idx=seed_idx
+        )
+
+        if switches_only:
+            disambiguated = tuple(
+                dev
+                for dev in disambiguated
+                if dev.device_id == seed_device_id or dev.role != "ap"
+            )
+
+        sorted_devices = tuple(
+            sorted(
+                disambiguated,
+                key=lambda d: (
+                    0 if d.device_id == seed_device_id else 1,
+                    d.depth,
+                    d.device_id,
+                ),
+            )
+        )
+        links, segments, refined_unreachable = infer_topology_links(
+            sorted_devices, all_unreachable
+        )
+        pinned_macs = (
+            locate_pinned_macs(
+                sorted_devices,
+                links,
+                segments,
+                target_macs,
+                base_config=base_config,
+                client_factory=factory,
+            )
+            if include_pinned and target_macs
+            else ()
+        )
+        return TopologyMap(
+            seed_host=base_config.host,
+            seed_device_id=seed_device_id,
+            devices=sorted_devices,
+            links=links,
+            unmanaged_segments=segments,
+            unreachable=refined_unreachable,
+            pinned_macs=pinned_macs,
+        )
+
+    last_snapshot_at = 0.0
+    last_snapshot_count = 0
+
+    def _maybe_emit_snapshot(*, force: bool = False) -> None:
+        nonlocal last_snapshot_at, last_snapshot_count
+        if on_snapshot is None or not crawled:
+            return
+        if len(crawled) == last_snapshot_count:
+            return
+        now = time.monotonic()
+        if not force and (now - last_snapshot_at) < 2.0:
+            return
+        last_snapshot_at = now
+        last_snapshot_count = len(crawled)
+        on_snapshot(_build_topology_map(include_pinned=False))
+
     def _accept_polled_device(
         polled: CrawledDevice,
         cur_depth: int,
@@ -1286,6 +1364,7 @@ def crawl_topology(
                 f"Scanned {added.device_id} ({added.mgmt_ip}) [{', '.join(meta_parts)}]",
             )
             _enqueue_neighbors(added, next_frontier)
+            _maybe_emit_snapshot()
 
     vendor_filters = tuple(
         tok
@@ -1470,6 +1549,7 @@ def crawl_topology(
 
         frontier = next_frontier
         depth += 1
+        _maybe_emit_snapshot(force=True)
 
         # ARP sweep for non-LLDP / non-MikroTik SNMP switches when BFS frontier empties;
         # newly discovered devices enqueue their neighbors back into frontier.
@@ -1565,61 +1645,9 @@ def crawl_topology(
                         added = _merge_or_append(polled, False)
                         if added is not None:
                             _enqueue_neighbors(added, frontier)
+                            _maybe_emit_snapshot()
                 if frontier:
                     depth += 1
+                _maybe_emit_snapshot(force=True)
 
-    # Filter out L2-only neighbors whose MAC turned out to belong to a crawled device
-    # or already has a richer IP-bearing unreachable record
-    unreachable_macs = {
-        u.mac for u in unreachable_by_key.values() if u.mac is not None
-    }
-    all_unreachable = list(unreachable_by_key.values())
-    for mac, unreach in l2_only_neighbors.items():
-        if mac not in known_macs and mac not in unreachable_macs:
-            all_unreachable.append(unreach)
-
-    enriched = _enrich_and_prune_devices(crawled)
-    seed_idx = next(
-        (i for i, dev in enumerate(enriched) if base_config.host in dev.all_ips),
-        0,
-    )
-    disambiguated, seed_device_id = _disambiguate_device_ids(enriched, seed_idx=seed_idx)
-
-    if switches_only:
-        disambiguated = tuple(
-            dev
-            for dev in disambiguated
-            if dev.device_id == seed_device_id or dev.role != "ap"
-        )
-
-    sorted_devices = tuple(
-        sorted(
-            disambiguated,
-            key=lambda d: (0 if d.device_id == seed_device_id else 1, d.depth, d.device_id),
-        )
-    )
-    links, segments, refined_unreachable = infer_topology_links(
-        sorted_devices, all_unreachable
-    )
-    pinned_macs = (
-        locate_pinned_macs(
-            sorted_devices,
-            links,
-            segments,
-            target_macs,
-            base_config=base_config,
-            client_factory=factory,
-        )
-        if target_macs
-        else ()
-    )
-
-    return TopologyMap(
-        seed_host=base_config.host,
-        seed_device_id=seed_device_id,
-        devices=sorted_devices,
-        links=links,
-        unmanaged_segments=segments,
-        unreachable=refined_unreachable,
-        pinned_macs=pinned_macs,
-    )
+    return _build_topology_map(include_pinned=True)

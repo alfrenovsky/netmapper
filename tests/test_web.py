@@ -85,10 +85,11 @@ def test_web_scan_stream_concurrency_and_file_serving(tmp_path: Path) -> None:
     assert home.status_code == 200
     assert "Launch Scan" in home.get_data(as_text=True)
 
-    r1 = client.post("/api/scan", json={"workers": 4, "show_community": True})
+    r1 = client.post("/api/scan", json={"workers": 4})
     assert r1.status_code == 202
     job_id = r1.get_json()["job_id"]
     assert started.wait(timeout=2.0)
+    assert "--live-html" in app.config["SCAN_MANAGER"].get_job(job_id).cmd
 
     # Concurrent scan rejected with 409
     r2 = client.post("/api/scan", json={})

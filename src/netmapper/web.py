@@ -351,21 +351,20 @@ _INDEX_HTML = """<!DOCTYPE html>
   details.card[open] summary::after { content: "▾"; }
   .field {
     display: grid;
-    grid-template-columns: 126px 1fr;
+    grid-template-columns: auto 1fr;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     margin-bottom: 6px;
   }
-  .field.field-top { align-items: start; }
-  .field label { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .field label { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .field input, .field select, .field textarea {
     width: 100%;
-    padding: 5px 8px;
+    padding: 4px 7px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: #0f172a;
     color: var(--text);
-    font-size: 12.5px;
+    font-size: 12px;
   }
   input[type="number"]::-webkit-outer-spin-button,
   input[type="number"]::-webkit-inner-spin-button {
@@ -376,10 +375,74 @@ _INDEX_HTML = """<!DOCTYPE html>
     -moz-appearance: textfield;
     appearance: textfield;
   }
+  .inline-nums {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 8px;
+  }
+  .inline-nums .num-pair {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .inline-nums label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .inline-nums input {
+    padding: 4px 5px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0f172a;
+    color: var(--text);
+    font-size: 12px;
+    text-align: center;
+  }
+  #scan-workers { width: 34px; }
+  #scan-depth { width: 42px; }
   .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .row-2 .field { grid-template-columns: 76px 1fr; }
-  .checks { display: flex; flex-direction: column; gap: 4px; margin: 7px 0 9px; font-size: 12.5px; }
-  .checks label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  .row-2 .field { grid-template-columns: auto 1fr; }
+  .switches-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 6px 0 10px;
+    font-size: 12px;
+  }
+  .switch-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    color: var(--text);
+    user-select: none;
+  }
+  .switch-input {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: #334155;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.15s ease;
+    flex: 0 0 auto;
+    margin: 0;
+  }
+  .switch-input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #e2e8f0;
+    transition: transform 0.15s ease;
+  }
+  .switch-input:checked { background: var(--accent); border-color: var(--accent); }
+  .switch-input:checked::after { transform: translateX(14px); background: #082f49; }
   .actions { display: flex; align-items: center; gap: 10px; }
   button {
     padding: 7px 12px;
@@ -495,23 +558,29 @@ _INDEX_HTML = """<!DOCTYPE html>
   <div class="sidebar-col">
     <section class="card">
       <h2>Launch Scan</h2>
-      <div class="field">
+      <div class="field" title="Seed router or switch hostname/IP to start discovery from">
         <label for="scan-host">Target Host:</label>
         <input id="scan-host" type="text" placeholder="router.example.com" />
       </div>
-      <div class="row-2">
-        <div class="field">
+      <div class="inline-nums">
+        <div class="num-pair" title="Number of concurrent SNMP polling workers (1-9)">
           <label for="scan-workers">Workers:</label>
-          <input id="scan-workers" type="number" min="1" value="4" />
+          <input id="scan-workers" type="number" min="1" max="9" value="4" />
         </div>
-        <div class="field">
+        <div class="num-pair" title="Maximum hop depth from seed (leave blank for unlimited)">
           <label for="scan-depth">Max Depth:</label>
-          <input id="scan-depth" type="number" min="0" placeholder="∞" />
+          <input id="scan-depth" type="number" min="0" max="99" placeholder="∞" />
         </div>
       </div>
-      <div class="checks">
-        <label><input id="opt-switches" type="checkbox" /> Switches only (exclude APs)</label>
-        <label><input id="opt-no-arp" type="checkbox" /> Disable auto ARP probe</label>
+      <div class="switches-row">
+        <label class="switch-label" title="Exclude wireless access points (APs) from the resulting topology map">
+          <input id="opt-switches" class="switch-input" type="checkbox" />
+          <span>Switches only</span>
+        </label>
+        <label class="switch-label" title="Automatically fast-probe unvisited network-vendor ARP IPs for non-LLDP switches/APs">
+          <input id="opt-arp" class="switch-input" type="checkbox" checked />
+          <span>ARP probe</span>
+        </label>
       </div>
       <div class="actions">
         <button id="btn-scan" type="button">Start Scan</button>
@@ -722,7 +791,7 @@ btnScan.addEventListener("click", async () => {
     workers: document.getElementById("scan-workers").value,
     max_depth: document.getElementById("scan-depth").value,
     switches_only: document.getElementById("opt-switches").checked,
-    no_probe_arp: document.getElementById("opt-no-arp").checked,
+    no_probe_arp: !document.getElementById("opt-arp").checked,
   };
   const res = await fetch("/api/scan", {
     method: "POST",

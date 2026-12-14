@@ -831,14 +831,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               const u = ids[i];
               const pu = pos.get(u);
               const du = disp.get(u);
+              const nu = nodesById.get(u);
               for (let j = i + 1; j < nCount; j++) {
                 const v = ids[j];
                 const pv = pos.get(v);
+                const nv = nodesById.get(v);
                 let dx = pu.x - pv.x;
                 let dy = pu.y - pv.y;
                 const d2 = dx * dx + dy * dy + 0.01;
                 const d = Math.sqrt(d2);
-                const f = k2 / d;
+                const pairScale = (nu.role === "ap" || nv.role === "ap" || nu.role === "endpoint" || nv.role === "endpoint") ? 0.55 : 1.0;
+                const f = (k2 * pairScale) / d;
                 const fx = (dx / d) * f;
                 const fy = (dy / d) * f;
                 du.x += fx;
@@ -852,10 +855,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               const pu = pos.get(e.src);
               const pv = pos.get(e.dst);
               if (!pu || !pv) continue;
+              const nu = nodesById.get(e.src);
+              const nv = nodesById.get(e.dst);
+              const isLeafEdge = (nu && (nu.role === "ap" || nu.role === "endpoint")) ||
+                                 (nv && (nv.role === "ap" || nv.role === "endpoint"));
               const dx = pu.x - pv.x;
               const dy = pu.y - pv.y;
               const d = Math.sqrt(dx * dx + dy * dy) + 0.01;
-              const f = (d * d * 1.4) / k;
+              const pull = isLeafEdge ? 3.8 : 1.4;
+              const f = (d * d * pull) / k;
               const fx = (dx / d) * f;
               const fy = (dy / d) * f;
               disp.get(e.src).x -= fx;

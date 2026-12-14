@@ -329,32 +329,50 @@ _INDEX_HTML = """<!DOCTYPE html>
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 14px;
+    padding: 11px 13px;
   }
-  .card h2 { margin: 0 0 10px; font-size: 15px; color: #f8fafc; }
-  .field { margin-bottom: 9px; }
-  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .card h2 { margin: 0 0 8px; font-size: 14px; color: #f8fafc; }
+  .field {
+    display: grid;
+    grid-template-columns: 126px 1fr;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .field.field-top { align-items: start; }
+  .field label { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .field input, .field select, .field textarea {
     width: 100%;
-    padding: 7px 9px;
+    padding: 5px 8px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: #0f172a;
     color: var(--text);
-    font-size: 13px;
+    font-size: 12.5px;
   }
-  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .checks { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 12px; font-size: 13px; }
-  .checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .row-2 .field { grid-template-columns: 76px 1fr; }
+  .checks { display: flex; flex-direction: column; gap: 4px; margin: 7px 0 9px; font-size: 12.5px; }
+  .checks label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  .actions { display: flex; align-items: center; gap: 10px; }
   button {
-    padding: 9px 14px;
+    padding: 7px 12px;
     border-radius: 7px;
     border: 1px solid var(--border);
     background: var(--accent);
     color: #082f49;
     font-weight: 600;
     cursor: pointer;
-    font-size: 13px;
+    font-size: 12.5px;
   }
   button.secondary { background: transparent; color: var(--text); }
   button.danger {
@@ -461,21 +479,21 @@ _INDEX_HTML = """<!DOCTYPE html>
     <section class="card">
       <h2>Launch Scan</h2>
       <div class="field">
-        <label for="scan-host">Target Host (defaults to project.env)</label>
+        <label for="scan-host">Target Host:</label>
         <input id="scan-host" type="text" placeholder="router.example.com" />
       </div>
       <div class="row-2">
         <div class="field">
-          <label for="scan-workers">Workers</label>
+          <label for="scan-workers">Workers:</label>
           <input id="scan-workers" type="number" min="1" value="4" />
         </div>
         <div class="field">
-          <label for="scan-depth">Max Depth (blank = unlimited)</label>
+          <label for="scan-depth">Max Depth:</label>
           <input id="scan-depth" type="number" min="0" placeholder="unlimited" />
         </div>
       </div>
-      <div class="field">
-        <label for="scan-macs">Pinned MACs (one MAC[=Label] per line)</label>
+      <div class="field field-top">
+        <label for="scan-macs">Pinned MACs:</label>
         <textarea id="scan-macs" rows="2" placeholder="00:80:91:00:00:01=Printer"></textarea>
       </div>
       <div class="checks">
@@ -483,48 +501,52 @@ _INDEX_HTML = """<!DOCTYPE html>
         <label><input id="opt-community" type="checkbox" checked /> Show SNMP community</label>
         <label><input id="opt-no-arp" type="checkbox" /> Disable auto ARP probe</label>
       </div>
-      <button id="btn-scan" type="button">Start Scan</button>
-      <div id="scan-msg" class="msg"></div>
+      <div class="actions">
+        <button id="btn-scan" type="button">Start Scan</button>
+        <span id="scan-msg" class="msg"></span>
+      </div>
     </section>
 
     <section class="card">
       <h2>Basic Config (<code>project.env</code>)</h2>
       <div class="field">
-        <label for="cfg-host">NETMAPPER_HOST</label>
+        <label for="cfg-host">Host:</label>
         <input id="cfg-host" type="text" />
       </div>
       <div class="row-2">
         <div class="field">
-          <label for="cfg-version">SNMP Version</label>
+          <label for="cfg-version">SNMP Ver:</label>
           <select id="cfg-version">
             <option value="2c">2c</option>
             <option value="3">3</option>
           </select>
         </div>
         <div class="field">
-          <label for="cfg-port">SNMP Port</label>
+          <label for="cfg-port">Port:</label>
           <input id="cfg-port" type="number" min="1" max="65535" />
         </div>
       </div>
       <div class="field">
-        <label for="cfg-community">NETMAPPER_SNMP_COMMUNITY</label>
+        <label for="cfg-community">Community:</label>
         <input id="cfg-community" type="text" placeholder="public" autocomplete="off" />
       </div>
       <div class="row-2">
         <div class="field">
-          <label for="cfg-timeout">Timeout (s)</label>
+          <label for="cfg-timeout">Timeout (s):</label>
           <input id="cfg-timeout" type="number" min="1" step="0.5" />
         </div>
         <div class="field">
-          <label for="cfg-walk">Walk Mode</label>
+          <label for="cfg-walk">Walk Mode:</label>
           <select id="cfg-walk">
             <option value="bulk">bulk</option>
             <option value="next">next</option>
           </select>
         </div>
       </div>
-      <button id="btn-save-cfg" class="secondary" type="button">Save to project.env</button>
-      <div id="cfg-msg" class="msg"></div>
+      <div class="actions">
+        <button id="btn-save-cfg" class="secondary" type="button">Save to project.env</button>
+        <span id="cfg-msg" class="msg"></span>
+      </div>
     </section>
   </div>
 

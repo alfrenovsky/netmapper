@@ -936,11 +936,14 @@ async function loadFiles(preferredHtml, opts) {
         const payload = (isScanning && !isFinal)
           ? mergeTopologySnapshots(previousTopoJson, topoJson)
           : topoJson;
+        const freshDeviceIds = (isScanning && !isFinal && previousTopoJson)
+          ? (topoJson.devices || []).map((d) => d.device_id)
+          : null;
         if (!isScanning || isFinal) {
           previousTopoJson = payload;
         }
         topoFrame.contentWindow.postMessage(
-          { type: "netmapper-update", data: payload, scanningTargets },
+          { type: "netmapper-update", data: payload, scanningTargets, freshDeviceIds },
           "*"
         );
         return;
@@ -1027,6 +1030,9 @@ function connectStream(jobId) {
     }
     const htmlOut = (d.outputs || []).find((n) => n.endsWith(".html"));
     sendHighlight([]);
+    if (!topoFrame.hidden && frameLoaded && topoFrame.contentWindow) {
+      topoFrame.contentWindow.postMessage({ type: "netmapper-rescan-state", freshDeviceIds: null }, "*");
+    }
     loadFiles(htmlOut, { final: d.status === "done" });
   });
 }
@@ -1072,6 +1078,9 @@ btnScan.addEventListener("click", async () => {
   logBox.textContent = "";
   btnScan.disabled = true;
   setStatus("running", "scanning...");
+  if (!topoFrame.hidden && frameLoaded && previousTopoJson && topoFrame.contentWindow) {
+    topoFrame.contentWindow.postMessage({ type: "netmapper-rescan-state", freshDeviceIds: [] }, "*");
+  }
   const payload = {
     host: document.getElementById("scan-host").value,
     workers: document.getElementById("scan-workers").value,

@@ -205,6 +205,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     animation: scanPulse 1.1s ease-in-out infinite;
   }
   .node-group.dimmed { opacity: 0.25; }
+  .node-group.stale { opacity: 0.38; filter: grayscale(85%); }
   .node-text {
     fill: #ffffff;
     font-size: 10px;
@@ -491,6 +492,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const collapsed = new Set();
   let collapseApsActive = false;
   const scanningTargets = new Set();
+  let rescanFreshIds = null;
   let selectedId = null;
   let searchQuery = "";
   let searchHits = new Set();
@@ -893,6 +895,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       let cls = "node-group";
       if (id === selectedId) cls += " selected";
       if (isNodeScanning(node)) cls += " scanning";
+      if (rescanFreshIds !== null && node.kind === "device" && !rescanFreshIds.has(id)) cls += " stale";
       if (searchHits.has(id)) cls += " search-hit";
       else if (searchQuery && !searchHits.has(id)) cls += " dimmed";
       g.setAttribute("class", cls);
@@ -1471,6 +1474,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       applyTransform();
       return;
     }
+    if (ev.data.type === "netmapper-rescan-state") {
+      rescanFreshIds = Array.isArray(ev.data.freshDeviceIds) ? new Set(ev.data.freshDeviceIds) : null;
+      render();
+      applyTransform();
+      return;
+    }
     if (ev.data.type === "netmapper-rdns-response") {
       const map = ev.data.hostnames || {};
       for (const [ip, host] of Object.entries(map)) {
@@ -1493,6 +1502,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     if (Array.isArray(ev.data.scanningTargets)) {
       scanningTargets.clear();
       for (const t of ev.data.scanningTargets) scanningTargets.add(t);
+    }
+    if ("freshDeviceIds" in ev.data) {
+      rescanFreshIds = Array.isArray(ev.data.freshDeviceIds) ? new Set(ev.data.freshDeviceIds) : null;
     }
     rebuildGraph(ev.data.data);
     applySearch();

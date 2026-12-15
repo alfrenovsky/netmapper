@@ -606,18 +606,17 @@ _INDEX_HTML = """<!DOCTYPE html>
     height: auto;
     min-height: 70px;
   }
-  .pending-box {
+  .pending-section {
     flex: 0 0 auto;
     margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+  }
+  .pending-section[hidden] { display: none; }
+  .pending-box {
+    flex: 0 0 auto;
     max-height: 120px;
     height: auto;
-  }
-  .pending-box[hidden] { display: none; }
-  .pending-head {
-    font-size: 11px;
-    color: var(--muted);
-    font-weight: 600;
-    margin-bottom: 3px;
   }
   .results-card {
     flex: 1 1 auto;
@@ -766,9 +765,11 @@ _INDEX_HTML = """<!DOCTYPE html>
     <section class="card progress-card">
       <h2>Live Scan (<span id="dev-count">0</span> devices)</h2>
       <div id="log-box" class="log-box">Ready.</div>
-      <div id="pending-box" class="log-box pending-box" hidden>
-        <div class="pending-head">Pending (<span id="pending-count">0</span>)</div>
-        <div id="pending-list"></div>
+      <div id="pending-section" class="pending-section" hidden>
+        <h2>Pending (<span id="pending-count">0</span>)</h2>
+        <div id="pending-box" class="log-box pending-box">
+          <div id="pending-list"></div>
+        </div>
       </div>
     </section>
   </div>
@@ -788,6 +789,7 @@ const btnClearData = document.getElementById("btn-clear-data");
 const scanMsg = document.getElementById("scan-msg");
 const devCountEl = document.getElementById("dev-count");
 const logBox = document.getElementById("log-box");
+const pendingSection = document.getElementById("pending-section");
 const pendingBox = document.getElementById("pending-box");
 const pendingList = document.getElementById("pending-list");
 const pendingCountEl = document.getElementById("pending-count");
@@ -861,7 +863,7 @@ function appendEntry(title, lines) {
 function syncPendingBox() {
   const count = pendingList.children.length;
   pendingCountEl.textContent = String(count);
-  pendingBox.hidden = count === 0;
+  pendingSection.hidden = count === 0;
   if (count > 0) pendingBox.scrollTop = pendingBox.scrollHeight;
 }
 

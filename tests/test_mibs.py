@@ -409,3 +409,42 @@ def test_parse_cdp_and_mikrotik_neighbors() -> None:
             protocol="mndp",
         ),
     ]
+
+
+def test_parse_stp_neighbors() -> None:
+    from netmapper.mibs import (
+        OID_DOT1D_BASE_PORT_IFINDEX,
+        OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE,
+        parse_stp_neighbors,
+    )
+
+    entries = parse_stp_neighbors(
+        designated_bridge_vbs=[
+            SnmpVarBind(
+                f"{OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE}.1",
+                "Hex-STRING",
+                "80 00 B8 69 F4 5E 9A 2C",
+            ),
+            SnmpVarBind(
+                f"{OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE}.25",
+                "Hex-STRING",
+                "80 00 04 F4 1C 86 E2 1D",
+            ),
+        ],
+        bridge_port_ifindex_vbs=[
+            SnmpVarBind(f"{OID_DOT1D_BASE_PORT_IFINDEX}.25", "INTEGER", "25"),
+        ],
+        own_macs={"b8:69:f4:5e:9a:2c"},
+    )
+    assert entries == [
+        NeighborEntry(
+            local_if_index=25,
+            local_port_name=None,
+            remote_ip=None,
+            remote_mac="04:f4:1c:86:e2:1d",
+            remote_name=None,
+            remote_port=None,
+            remote_platform=None,
+            protocol="stp",
+        )
+    ]

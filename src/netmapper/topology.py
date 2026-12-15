@@ -28,6 +28,8 @@ from netmapper.mibs import (
     OID_CDP_CACHE_DEVICE_PORT,
     OID_CDP_CACHE_PLATFORM,
     OID_DOT1D_BASE_BRIDGE_ADDRESS,
+    OID_DOT1D_BASE_PORT_IFINDEX,
+    OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE,
     OID_LLDP_LOC_PORT_DESC,
     OID_LLDP_LOC_PORT_ID,
     OID_LLDP_REM_CHASSIS_ID,
@@ -51,6 +53,7 @@ from netmapper.mibs import (
     parse_cdp_neighbors,
     parse_lldp_neighbors,
     parse_mikrotik_neighbors,
+    parse_stp_neighbors,
 )
 from netmapper.snmp import NetSnmpClient, SnmpAuthError, SnmpError, SnmpTimeoutError
 from netmapper.vendors import lookup_mac_vendor, resolve_device_vendor_model
@@ -319,7 +322,10 @@ def _resolve_neighbor_interfaces(
 
 
 def _poll_neighbors(
-    client: SnmpClientProtocol, *, sys_object_id: str | None
+    client: SnmpClientProtocol,
+    *,
+    sys_object_id: str | None,
+    own_macs: set[str] | frozenset[str] = frozenset(),
 ) -> list[NeighborEntry]:
     entries: list[NeighborEntry] = []
 
@@ -379,6 +385,25 @@ def _poll_neighbors(
                 )
             )
 
+    # BRIDGE-MIB STP Designated Bridge (exposes root-side switch MAC on non-root switches)
+    try:
+        stp_bridges = client.walk(
+            OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE, hex_strings=True
+        )
+    except SnmpError:
+        stp_bridges = []
+    if stp_bridges:
+        try:
+            bp_ifindex = client.walk(OID_DOT1D_BASE_PORT_IFINDEX)
+        except SnmpError:
+            bp_ifindex = []
+        existing_macs = {e.remote_mac for e in entries if e.remote_mac}
+        for stp_nbr in parse_stp_neighbors(
+            stp_bridges, bp_ifindex, own_macs=own_macs
+        ):
+            if stp_nbr.remote_mac not in existing_macs:
+                entries.append(stp_nbr)
+
     return entries
 
 
@@ -419,7 +444,9 @@ def _poll_single_device(
             own_macs_set.add(port.interface.phys_address)
 
     raw_neighbors = _poll_neighbors(
-        client, sys_object_id=discovery.device.sys_object_id
+        client,
+        sys_object_id=discovery.device.sys_object_id,
+        own_macs=own_macs_set,
     )
     resolved_neighbors = _resolve_neighbor_interfaces(
         raw_neighbors, [p.interface for p in discovery.ports]
@@ -811,9 +838,43 @@ def infer_topology_links(
             linked_devices.add(u)
             linked_devices.add(v)
         elif len(comp) >= 3:
+            non_router_arp = [
+                ep
+                for ep in comp
+                if not (
+                    dev_by_id[ep[0]].role == "router"
+                    and port_source_rank.get(ep) == "arp"
+                )
+            ]
+            if len(non_router_arp) == 2:
+                (u, p), (v, q) = non_router_arp
+                if (u, p, v) in lldp_cdp_evidence and (v, q, u) in lldp_cdp_evidence:
+                    method = "lldp"
+                    for nbr in dev_by_id[u].neighbors:
+                        if nbr.local_port_name == p and nbr.protocol == "cdp":
+                            method = "cdp"
+                            break
+                else:
+                    method = "fdb"
+                links.append(
+                    TopologyLink(
+                        src_device_id=u,
+                        src_port=p,
+                        dst_device_id=v,
+                        dst_port=q,
+                        method=method,
+                    )
+                )
+                linked_devices.add(u)
+                linked_devices.add(v)
+                continue
+            if len(non_router_arp) < 2:
+                continue
             seg_id = f"unmanaged-{len(segments) + 1}"
-            segments.append(UnmanagedSegment(segment_id=seg_id, members=tuple(comp)))
-            for u, p in comp:
+            segments.append(
+                UnmanagedSegment(segment_id=seg_id, members=tuple(non_router_arp))
+            )
+            for u, p in non_router_arp:
                 links.append(
                     TopologyLink(
                         src_device_id=u,

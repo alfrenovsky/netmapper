@@ -25,6 +25,8 @@ OID_IF_ALIAS = ".1.3.6.1.2.1.31.1.1.1.18"
 # BRIDGE-MIB (RFC 4188)
 OID_DOT1D_BASE_BRIDGE_ADDRESS = ".1.3.6.1.2.1.17.1.1.0"
 OID_DOT1D_BASE_PORT_IFINDEX = ".1.3.6.1.2.1.17.1.4.1.2"
+OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE = ".1.3.6.1.2.1.17.2.15.1.8"
+OID_DOT1D_STP_PORT_DESIGNATED_PORT = ".1.3.6.1.2.1.17.2.15.1.9"
 OID_DOT1D_TP_FDB_PORT = ".1.3.6.1.2.1.17.4.3.1.2"
 OID_DOT1D_TP_FDB_STATUS = ".1.3.6.1.2.1.17.4.3.1.3"
 
@@ -648,6 +650,48 @@ def parse_mikrotik_neighbors(
                 remote_port=None,
                 remote_platform=remote_platform,
                 protocol="mndp",
+            )
+        )
+    return entries
+
+
+def parse_stp_neighbors(
+    designated_bridge_vbs: Sequence[SnmpVarBind],
+    bridge_port_ifindex_vbs: Sequence[SnmpVarBind],
+    *,
+    own_macs: set[str] | frozenset[str] = frozenset(),
+) -> list[NeighborEntry]:
+    """Parse BRIDGE-MIB dot1dStpPortDesignatedBridge entries into neighbor hints."""
+    port_to_ifindex = parse_int_table(
+        bridge_port_ifindex_vbs, OID_DOT1D_BASE_PORT_IFINDEX
+    )
+    entries: list[NeighborEntry] = []
+    seen_pairs: set[tuple[int, str]] = set()
+    for vb in designated_bridge_vbs:
+        suffix = oid_suffix_ints(vb.oid, OID_DOT1D_STP_PORT_DESIGNATED_BRIDGE)
+        if not suffix or len(suffix) != 1:
+            continue
+        bridge_port = suffix[0]
+        raw_bytes = re.findall(r"[0-9a-fA-F]{2}", vb.value)
+        if len(raw_bytes) < 6:
+            continue
+        remote_mac = normalize_mac("".join(raw_bytes[-6:]))
+        if not remote_mac or remote_mac == "00:00:00:00:00:00" or remote_mac in own_macs:
+            continue
+        if_index = port_to_ifindex.get(bridge_port, bridge_port)
+        if (if_index, remote_mac) in seen_pairs:
+            continue
+        seen_pairs.add((if_index, remote_mac))
+        entries.append(
+            NeighborEntry(
+                local_if_index=if_index,
+                local_port_name=None,
+                remote_ip=None,
+                remote_mac=remote_mac,
+                remote_name=None,
+                remote_port=None,
+                remote_platform=None,
+                protocol="stp",
             )
         )
     return entries

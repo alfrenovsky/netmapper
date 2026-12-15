@@ -1759,3 +1759,91 @@ def test_disconnected_switch_with_aps_attaches_to_seed_tree() -> None:
     assert segments == ()
     pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
     assert pairs == {("AP-Alpha", "SW-HALL"), ("CORE", "SW-HALL")}
+
+
+def test_arp_only_router_does_not_create_false_unmanaged_segment() -> None:
+    from netmapper.discovery import DeviceInfo, DiscoveryResult, InterfaceInfo, MacEntry, PortMacs
+    from netmapper.mibs import NeighborEntry
+    from netmapper.topology import CrawledDevice, infer_topology_links
+
+    cumulus_mac = "b8:69:f4:5e:9a:2c"
+    srv_mac = "04:f4:1c:86:e2:1d"
+    dude_mac = "bc:24:11:54:73:2c"
+
+    cumulus = CrawledDevice(
+        device_id="SW-DIST-1",
+        mgmt_ip="10.0.2.10",
+        all_ips=("10.0.2.10",),
+        chassis_mac=cumulus_mac,
+        own_macs=(cumulus_mac,),
+        role="switch",
+        vendor="MikroTik",
+        model="CSS326",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.2.10", "SW-DIST-1", "CSS326 SwOS", ".1"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(25, "SFP1", "SFP1", None, "up", None, 6),
+                    (
+                        MacEntry(srv_mac, None, (), "bridge"),
+                        MacEntry(dude_mac, None, (), "bridge"),
+                    ),
+                ),
+            ),
+            sources_used=("bridge",),
+        ),
+        neighbors=(NeighborEntry("stp", "SFP1", 25, None, None, srv_mac, None, None),),
+        depth=0,
+    )
+    srv = CrawledDevice(
+        device_id="SW-DIST-2",
+        mgmt_ip="10.0.2.11",
+        all_ips=("10.0.2.11",),
+        chassis_mac=srv_mac,
+        own_macs=(srv_mac,),
+        role="switch",
+        vendor="MikroTik",
+        model="CRS326",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.2.11", "SW-DIST-2", "CRS326 SwOS", ".1"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(19, "SFP19", "SFP19", None, "up", None, 6),
+                    (MacEntry(dude_mac, None, (), "bridge"),),
+                ),
+            ),
+            sources_used=("bridge",),
+        ),
+        neighbors=(),
+        depth=1,
+    )
+    dude = CrawledDevice(
+        device_id="dude",
+        mgmt_ip="10.0.2.2",
+        all_ips=("10.0.2.2",),
+        chassis_mac=None,
+        own_macs=(dude_mac,),
+        role="router",
+        vendor="MikroTik",
+        model="x86",
+        discovery=DiscoveryResult(
+            device=DeviceInfo("10.0.2.2", "dude", "RouterOS x86", ".1"),
+            ports=(
+                PortMacs(
+                    InterfaceInfo(1, "ether1", "ether1", None, "up", dude_mac, 6),
+                    (
+                        MacEntry(cumulus_mac, None, ("10.0.2.10",), "arp"),
+                        MacEntry(srv_mac, None, ("10.0.2.11",), "arp"),
+                    ),
+                ),
+            ),
+            sources_used=("arp",),
+        ),
+        neighbors=(),
+        depth=1,
+    )
+
+    links, segments, _ = infer_topology_links([cumulus, srv, dude], ())
+    assert segments == ()
+    pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
+    assert ("SW-DIST-1", "SW-DIST-2") in pairs

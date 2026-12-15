@@ -333,3 +333,43 @@ def test_web_rdns_lookup(tmp_path: Path, monkeypatch) -> None:  # type: ignore[n
     assert r2.status_code == 200
     assert r2.get_json() == {"ip": "10.0.0.50", "hostname": "pc-lab.example.com"}
     assert calls == 1
+
+
+def test_web_check_http_port80(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import socket
+
+    data_dir = tmp_path / "data"
+    env_file = tmp_path / "project.env"
+    app = create_app(data_dir=data_dir, env_file=env_file)
+    client = app.test_client()
+
+    assert client.get("/api/check-http").status_code == 400
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    calls = 0
+
+    def fake_create_connection(addr, timeout=1.0):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        if addr == ("10.0.0.10", 80):
+            return FakeConn()
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(socket, "create_connection", fake_create_connection)
+    ok = client.get("/api/check-http?host=10.0.0.10")
+    assert ok.status_code == 200
+    assert ok.get_json() == {"host": "10.0.0.10", "port": 80, "open": True}
+    # Cached
+    ok2 = client.get("/api/check-http?host=10.0.0.10")
+    assert ok2.get_json()["open"] is True
+    assert calls == 1
+
+    closed = client.get("/api/check-http?host=10.0.0.11")
+    assert closed.status_code == 200
+    assert closed.get_json() == {"host": "10.0.0.11", "port": 80, "open": False}

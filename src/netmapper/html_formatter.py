@@ -323,6 +323,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   .meta-key { color: var(--muted); font-weight: 600; }
   .meta-val { word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .meta-link { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .meta-link:hover { text-decoration: underline; }
   .section-title {
     font-size: 12px;
     font-weight: 700;
@@ -469,6 +471,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const ipToHostname = new Map();
   const rdnsCache = new Map();
   const rdnsPending = new Set();
+  const http80Cache = new Map();
+  const http80Pending = new Set();
 
   // State
   let layoutMode = "tree";
@@ -1077,12 +1081,20 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     const dev = node.raw;
     setInspectorTitle(dev.device_id, dev.role || "device");
+    if (dev.mgmt_ip && window.parent !== window && !http80Cache.has(dev.mgmt_ip) && !http80Pending.has(dev.mgmt_ip)) {
+      http80Pending.add(dev.mgmt_ip);
+      window.parent.postMessage({ type: "netmapper-check-http", host: dev.mgmt_ip }, "*");
+    }
+    const webUiRow = (dev.mgmt_ip && http80Cache.get(dev.mgmt_ip) === true)
+      ? '<div class="meta-key">Web UI</div><div class="meta-val"><a class="meta-link" href="http://' + escHtml(dev.mgmt_ip) + '/" target="_blank" rel="noopener noreferrer">http://' + escHtml(dev.mgmt_ip) + '/ &#8599;</a></div>'
+      : "";
     let htmlStr =
       '<div class="meta-grid">' +
       '<div class="meta-key">Role</div><div class="meta-val">' + escHtml(dev.role) + '</div>' +
       '<div class="meta-key">Vendor</div><div class="meta-val">' + escHtml(dev.vendor || "-") + '</div>' +
       '<div class="meta-key">Model</div><div class="meta-val">' + escHtml(dev.model || "-") + '</div>' +
       '<div class="meta-key">IP</div><div class="meta-val">' + escHtml(dev.mgmt_ip) + '</div>' +
+      webUiRow +
       '<div class="meta-key">Chassis MAC</div><div class="meta-val">' + escHtml(dev.chassis_mac || "-") + '</div>' +
       '<div class="meta-key">sysDescr</div><div class="meta-val">' + escHtml(dev.sys_descr || "-") + '</div>' +
       '</div>';
@@ -1443,6 +1455,24 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       rescanFreshIds = Array.isArray(ev.data.freshDeviceIds) ? new Set(ev.data.freshDeviceIds) : null;
       render();
       applyTransform();
+      return;
+    }
+    if (ev.data.type === "netmapper-check-http-result") {
+      const host = ev.data.host;
+      if (host) {
+        http80Pending.delete(host);
+        http80Cache.set(host, !!ev.data.open);
+        if (
+          ev.data.open &&
+          selectedId &&
+          nodesById.has(selectedId) &&
+          !inspectorEl.classList.contains("hidden") &&
+          nodesById.get(selectedId).raw &&
+          nodesById.get(selectedId).raw.mgmt_ip === host
+        ) {
+          selectNode(selectedId);
+        }
+      }
       return;
     }
     if (ev.data.type === "netmapper-rdns-response") {

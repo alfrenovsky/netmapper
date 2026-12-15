@@ -429,6 +429,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "function roleIconSvg(role)" in rendered
     assert 'e.label.split(" <-> ")' in rendered
     assert "mac-detail" in rendered
+    assert "netmapper-check-http" in rendered
     assert "linkPortsByDev" in rendered
     assert "canonKey" in rendered
     assert "netmapper-rescan-state" in rendered

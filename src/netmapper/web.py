@@ -1193,6 +1193,29 @@ loadFiles();
 
 window.addEventListener("message", async (ev) => {
   if (!ev.data) return;
+  if (ev.data.type === "netmapper-check-http") {
+    const host = (ev.data.host || "").trim();
+    if (!host) return;
+    fetch("/api/check-http?host=" + encodeURIComponent(host))
+      .then((r) => (r.ok ? r.json() : { host, open: false }))
+      .then((d) => {
+        if (topoFrame.contentWindow) {
+          topoFrame.contentWindow.postMessage(
+            { type: "netmapper-check-http-result", host, open: !!d.open },
+            "*"
+          );
+        }
+      })
+      .catch(() => {
+        if (topoFrame.contentWindow) {
+          topoFrame.contentWindow.postMessage(
+            { type: "netmapper-check-http-result", host, open: false },
+            "*"
+          );
+        }
+      });
+    return;
+  }
   if (ev.data.type === "netmapper-rdns-request") {
     const ips = (ev.data.ips || []).filter(Boolean);
     if (!ips.length) return;
@@ -1286,6 +1309,8 @@ def create_app(
     app.config["SCAN_MANAGER"] = manager
     rdns_lock = threading.Lock()
     rdns_cache: dict[str, str | None] = {}
+    http_check_lock = threading.Lock()
+    http_check_cache: dict[str, bool] = {}
 
     @app.get("/")
     def index() -> str:
@@ -1334,6 +1359,24 @@ def create_app(
         with rdns_lock:
             rdns_cache[ip_str] = hostname
         return jsonify({"ip": ip_str, "hostname": hostname})
+
+    @app.get("/api/check-http")
+    def check_http_port80() -> tuple[Response, int] | Response:
+        host = _sanitize_env_value(request.args.get("host"))
+        if not host or any(ch.isspace() for ch in host):
+            return jsonify({"error": "Invalid host"}), 400
+        with http_check_lock:
+            if host in http_check_cache:
+                return jsonify({"host": host, "port": 80, "open": http_check_cache[host]})
+        is_open = False
+        try:
+            with socket.create_connection((host, 80), timeout=1.0):
+                is_open = True
+        except OSError:
+            is_open = False
+        with http_check_lock:
+            http_check_cache[host] = is_open
+        return jsonify({"host": host, "port": 80, "open": is_open})
 
     @app.post("/api/scan/stop")
     def stop_scan() -> tuple[Response, int] | Response:

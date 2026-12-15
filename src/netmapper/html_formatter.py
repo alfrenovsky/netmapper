@@ -290,6 +290,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     flex: 0 0 auto;
     display: inline-block;
   }
+  .vendor-inline-icon {
+    width: 15px;
+    height: 15px;
+    vertical-align: -3px;
+    margin-right: 5px;
+    flex-shrink: 0;
+  }
   .inspector-body {
     flex: 1;
     overflow-y: auto;
@@ -770,9 +777,62 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     return { visible, edges, hiddenCount };
   }
 
+  function nodeVendorName(node) {
+    return (node && node.raw && (node.raw.vendor || node.raw.platform)) || "";
+  }
+
+  function vendorIconSpec(vendor) {
+    const raw = String(vendor || "").trim();
+    if (!raw || raw === "-") return null;
+    const v = raw.toLowerCase();
+    if (v.includes("mikrotik")) return { bg: "#d9232e", fg: "#ffffff", kind: "text", text: "M" };
+    if (v.includes("ubiquiti") || v.includes("unifi")) return { bg: "#006fff", fg: "#ffffff", kind: "ubnt" };
+    if (v.includes("tp-link") || v.includes("tplink")) return { bg: "#00b4c5", fg: "#ffffff", kind: "text", text: "TP" };
+    if (v.includes("cisco")) return { bg: "#049fd9", fg: "#ffffff", kind: "cisco" };
+    if (v.includes("huawei")) return { bg: "#cf0a2c", fg: "#ffffff", kind: "huawei" };
+    if (v.includes("aruba")) return { bg: "#ff8300", fg: "#ffffff", kind: "text", text: "A" };
+    if (v.includes("hewlett") || v === "hpe" || v === "hp") return { bg: "#01a982", fg: "#ffffff", kind: "text", text: "HP" };
+    if (v.includes("juniper")) return { bg: "#84bd00", fg: "#0f172a", kind: "text", text: "J" };
+    if (v.includes("fortinet")) return { bg: "#ee3124", fg: "#ffffff", kind: "text", text: "F" };
+    if (v.includes("arista")) return { bg: "#1d4ed8", fg: "#ffffff", kind: "text", text: "Ar" };
+    if (v.includes("dell")) return { bg: "#007db8", fg: "#ffffff", kind: "text", text: "D" };
+    if (v.includes("netgear")) return { bg: "#5b21b6", fg: "#ffffff", kind: "text", text: "N" };
+    if (v.includes("d-link") || v.includes("dlink")) return { bg: "#0085ca", fg: "#ffffff", kind: "text", text: "DL" };
+    if (v.includes("ruckus")) return { bg: "#f97316", fg: "#ffffff", kind: "text", text: "R" };
+    const letters = raw.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
+    return { bg: "#475569", fg: "#ffffff", kind: "text", text: letters };
+  }
+
+  function vendorInnerSvg(spec) {
+    const bg = '<rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill="' + spec.bg + '" stroke="rgba(255,255,255,0.55)" stroke-width="1"/>';
+    if (spec.kind === "cisco") {
+      return bg +
+        '<path d="M3.2 9.5V6.8M5.6 10.5V5.3M8 11.2V4.5M10.4 10.5V5.3M12.8 9.5V6.8" stroke="' + spec.fg + '" stroke-width="1.35" stroke-linecap="round"/>';
+    }
+    if (spec.kind === "ubnt") {
+      return bg +
+        '<path d="M5.2 4.8v4.2a2.8 2.8 0 0 0 5.6 0V4.8" fill="none" stroke="' + spec.fg + '" stroke-width="1.8" stroke-linecap="round"/>' +
+        '<circle cx="8" cy="12.6" r="0.9" fill="' + spec.fg + '"/>';
+    }
+    if (spec.kind === "huawei") {
+      return bg +
+        '<path d="M8 8.8L4.2 5.4M8 8.8L6.3 4.2M8 8.8L9.7 4.2M8 8.8L11.8 5.4M8 8.8L4.6 10.6M8 8.8L11.4 10.6" stroke="' + spec.fg + '" stroke-width="1.35" stroke-linecap="round"/>';
+    }
+    const fs = (spec.text && spec.text.length > 1) ? "7.2" : "9.2";
+    return bg +
+      '<text x="8" y="8.4" text-anchor="middle" dominant-baseline="central" fill="' + spec.fg + '" font-family="system-ui,-apple-system,sans-serif" font-size="' + fs + '" font-weight="800">' + escHtml(spec.text) + '</text>';
+  }
+
+  function vendorIconHtml(vendor) {
+    const spec = vendorIconSpec(vendor);
+    if (!spec) return "";
+    return '<svg class="vendor-inline-icon" viewBox="0 0 16 16" aria-hidden="true">' + vendorInnerSvg(spec) + '</svg>';
+  }
+
   function nodeSize(node) {
     const maxChars = Math.max(...node.lines.map((l) => l.length), 10);
-    const w = Math.min(270, Math.max(115, maxChars * 6.7 + 24));
+    const hasBadge = !!vendorIconSpec(nodeVendorName(node));
+    const w = Math.min(285, Math.max(115, maxChars * 6.7 + 24 + (hasBadge ? 22 : 0)));
     const h = Math.max(40, node.lines.length * 13.5 + 14);
     return { w, h };
   }
@@ -944,6 +1004,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         g.appendChild(t);
       });
 
+      const vSpec = vendorIconSpec(nodeVendorName(node));
+      if (vSpec) {
+        const vSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        vSvg.setAttribute("x", -w / 2 + 5);
+        vSvg.setAttribute("y", -h / 2 + 5);
+        vSvg.setAttribute("width", "14");
+        vSvg.setAttribute("height", "14");
+        vSvg.setAttribute("viewBox", "0 0 16 16");
+        vSvg.innerHTML = vendorInnerSvg(vSpec);
+        g.appendChild(vSvg);
+      }
+
       g.addEventListener("click", (ev) => {
         ev.stopPropagation();
         selectNode(id);
@@ -1078,7 +1150,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     inspectorBody.innerHTML =
       '<div class="meta-grid">' +
       '<div class="meta-key">MAC</div><div class="meta-val">' + escHtml(pin.mac) + '</div>' +
-      '<div class="meta-key">Vendor</div><div class="meta-val">' + escHtml(pin.vendor || "-") + '</div>' +
+      '<div class="meta-key">Vendor</div><div class="meta-val">' + vendorIconHtml(pin.vendor) + escHtml(pin.vendor || "-") + '</div>' +
       '<div class="meta-key">Model</div><div class="meta-val">' + escHtml(pin.model || "-") + '</div>' +
       '<div class="meta-key">IP(s)</div><div class="meta-val">' + escHtml((pin.ips || []).join(", ") || "-") + '</div>' +
       '<div class="meta-key">Attached</div><div class="meta-val">' + escHtml(pin.attached_device_id ? pin.attached_device_id + " : " + (pin.attached_port || "-") : "(not found)") + '</div>' +
@@ -1134,7 +1206,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         retryBar +
         '<div class="meta-grid">' +
         '<div class="meta-key">Status</div><div class="meta-val">No SNMP</div>' +
-        '<div class="meta-key">Vendor</div><div class="meta-val">' + escHtml(u.vendor || u.platform || "-") + '</div>' +
+        '<div class="meta-key">Vendor</div><div class="meta-val">' + vendorIconHtml(u.vendor || u.platform) + escHtml(u.vendor || u.platform || "-") + '</div>' +
         '<div class="meta-key">IP</div><div class="meta-val">' + escHtml(u.host || "-") + '</div>' +
         webUiRow +
         '<div class="meta-key">MAC</div><div class="meta-val">' + escHtml(u.mac || "-") + '</div>' +
@@ -1177,7 +1249,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     let htmlStr =
       '<div class="meta-grid">' +
       '<div class="meta-key">Role</div><div class="meta-val">' + escHtml(dev.role) + '</div>' +
-      '<div class="meta-key">Vendor</div><div class="meta-val">' + escHtml(dev.vendor || "-") + '</div>' +
+      '<div class="meta-key">Vendor</div><div class="meta-val">' + vendorIconHtml(dev.vendor) + escHtml(dev.vendor || "-") + '</div>' +
       '<div class="meta-key">Model</div><div class="meta-val">' + escHtml(dev.model || "-") + '</div>' +
       '<div class="meta-key">IP</div><div class="meta-val">' + escHtml(dev.mgmt_ip) + '</div>' +
       webUiRow +

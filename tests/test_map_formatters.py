@@ -427,6 +427,8 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "netmapper-retry-unreachable" in rendered
     assert "collapseApsActive" in rendered
     assert "function roleIconSvg(role)" in rendered
+    assert "function vendorIconSpec(vendor)" in rendered
+    assert "vendor-inline-icon" in rendered
     assert 'e.label.split(" <-> ")' in rendered
     assert "mac-detail" in rendered
     assert "netmapper-check-http" in rendered

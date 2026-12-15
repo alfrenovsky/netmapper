@@ -785,17 +785,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const raw = String(vendor || "").trim();
     if (!raw || raw === "-") return null;
     const v = raw.toLowerCase();
-    if (v.includes("mikrotik")) return { bg: "#d9232e", fg: "#ffffff", kind: "text", text: "M" };
+    if (v.includes("mikrotik")) return { bg: "#b91c1c", fg: "#ffffff", kind: "mikrotik" };
     if (v.includes("ubiquiti") || v.includes("unifi")) return { bg: "#006fff", fg: "#ffffff", kind: "ubnt" };
-    if (v.includes("tp-link") || v.includes("tplink")) return { bg: "#00b4c5", fg: "#ffffff", kind: "text", text: "TP" };
+    if (v.includes("tp-link") || v.includes("tplink")) return { bg: "#00b4c5", fg: "#ffffff", kind: "tplink" };
     if (v.includes("cisco")) return { bg: "#049fd9", fg: "#ffffff", kind: "cisco" };
     if (v.includes("huawei")) return { bg: "#cf0a2c", fg: "#ffffff", kind: "huawei" };
-    if (v.includes("aruba")) return { bg: "#ff8300", fg: "#ffffff", kind: "text", text: "A" };
-    if (v.includes("hewlett") || v === "hpe" || v === "hp") return { bg: "#01a982", fg: "#ffffff", kind: "text", text: "HP" };
-    if (v.includes("juniper")) return { bg: "#84bd00", fg: "#0f172a", kind: "text", text: "J" };
-    if (v.includes("fortinet")) return { bg: "#ee3124", fg: "#ffffff", kind: "text", text: "F" };
-    if (v.includes("arista")) return { bg: "#1d4ed8", fg: "#ffffff", kind: "text", text: "Ar" };
-    if (v.includes("dell")) return { bg: "#007db8", fg: "#ffffff", kind: "text", text: "D" };
+    if (v.includes("aruba")) return { bg: "#ff8300", fg: "#ffffff", kind: "aruba" };
+    if (v === "hpe" || v.includes("hewlett")) return { bg: "#01a982", fg: "#ffffff", kind: "hpe" };
+    if (v === "hp") return { bg: "#0096d6", fg: "#ffffff", kind: "hp" };
+    if (v.includes("juniper")) return { bg: "#84bd00", fg: "#0f172a", kind: "juniper" };
+    if (v.includes("fortinet")) return { bg: "#ee3124", fg: "#ffffff", kind: "fortinet" };
+    if (v.includes("arista")) return { bg: "#1d4ed8", fg: "#ffffff", kind: "arista" };
+    if (v.includes("dell")) return { bg: "#007db8", fg: "#ffffff", kind: "dell" };
     if (v.includes("netgear")) return { bg: "#5b21b6", fg: "#ffffff", kind: "text", text: "N" };
     if (v.includes("d-link") || v.includes("dlink")) return { bg: "#0085ca", fg: "#ffffff", kind: "text", text: "DL" };
     if (v.includes("ruckus")) return { bg: "#f97316", fg: "#ffffff", kind: "text", text: "R" };
@@ -805,18 +806,72 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   function vendorInnerSvg(spec) {
     const bg = '<rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill="' + spec.bg + '" stroke="rgba(255,255,255,0.55)" stroke-width="1"/>';
+    if (spec.kind === "mikrotik") {
+      return bg +
+        '<path d="M2.6 11.4V5.2l3.4 3.4 2-2.2 2 2.2 3.4-3.4v6.2h-1.8V8.1l-1.6 1.7-2-2-2 2-1.6-1.7v3.3z" fill="' + spec.fg + '"/>';
+    }
     if (spec.kind === "cisco") {
       return bg +
-        '<path d="M3.2 9.5V6.8M5.6 10.5V5.3M8 11.2V4.5M10.4 10.5V5.3M12.8 9.5V6.8" stroke="' + spec.fg + '" stroke-width="1.35" stroke-linecap="round"/>';
+        '<path d="M2.4 9.8V7.8M3.9 10.6V6.2M5.4 11.4V4.4M6.9 10.6V6.2M8.4 9.8V7.8M9.9 10.6V6.2M11.4 11.4V4.4M12.9 10.6V6.2M14.1 9.8V7.8" stroke="' + spec.fg + '" stroke-width="1.05" stroke-linecap="round"/>';
     }
     if (spec.kind === "ubnt") {
       return bg +
-        '<path d="M5.2 4.8v4.2a2.8 2.8 0 0 0 5.6 0V4.8" fill="none" stroke="' + spec.fg + '" stroke-width="1.8" stroke-linecap="round"/>' +
-        '<circle cx="8" cy="12.6" r="0.9" fill="' + spec.fg + '"/>';
+        '<path d="M5.1 4.2v4.3a2.9 2.9 0 0 0 5.8 0V4.2h-1.7v4.2a1.2 1.2 0 0 1-2.4 0V4.2z" fill="' + spec.fg + '"/>' +
+        '<path d="M4.3 11.4a5.2 5.2 0 0 0 7.4 0" fill="none" stroke="' + spec.fg + '" stroke-width="1.25" stroke-linecap="round"/>';
+    }
+    if (spec.kind === "tplink") {
+      return bg +
+        '<path d="M4.2 8.6a3.8 3.8 0 1 1 3.8 3.8V9.9a1.4 1.4 0 1 0-1.4-1.3z" fill="' + spec.fg + '"/>' +
+        '<path d="M8.8 3.6a4.4 4.4 0 0 1 3.6 3.6h-2.1A2.3 2.3 0 0 0 8.8 5.7z" fill="' + spec.fg + '"/>';
     }
     if (spec.kind === "huawei") {
       return bg +
-        '<path d="M8 8.8L4.2 5.4M8 8.8L6.3 4.2M8 8.8L9.7 4.2M8 8.8L11.8 5.4M8 8.8L4.6 10.6M8 8.8L11.4 10.6" stroke="' + spec.fg + '" stroke-width="1.35" stroke-linecap="round"/>';
+        '<g fill="' + spec.fg + '">' +
+        '<ellipse cx="8" cy="5" rx="1.05" ry="2.6" transform="rotate(-48 8 9.2)"/>' +
+        '<ellipse cx="8" cy="4.7" rx="1.05" ry="2.8" transform="rotate(-18 8 9.2)"/>' +
+        '<ellipse cx="8" cy="4.7" rx="1.05" ry="2.8" transform="rotate(18 8 9.2)"/>' +
+        '<ellipse cx="8" cy="5" rx="1.05" ry="2.6" transform="rotate(48 8 9.2)"/>' +
+        '<ellipse cx="8" cy="5.8" rx="0.95" ry="2.2" transform="rotate(-76 8 9.2)"/>' +
+        '<ellipse cx="8" cy="5.8" rx="0.95" ry="2.2" transform="rotate(76 8 9.2)"/>' +
+        '</g>';
+    }
+    if (spec.kind === "aruba") {
+      return bg +
+        '<path d="M8 3.2L3.5 12.4h2.1l2.4-5.1 2.4 5.1h2.1z" fill="' + spec.fg + '"/>' +
+        '<path d="M5.7 10.1h4.6" stroke="' + spec.fg + '" stroke-width="1.4" stroke-linecap="round"/>';
+    }
+    if (spec.kind === "hpe") {
+      return bg +
+        '<rect x="3.2" y="5.6" width="9.6" height="4.8" rx="0.8" fill="none" stroke="' + spec.fg + '" stroke-width="2"/>';
+    }
+    if (spec.kind === "hp") {
+      return bg +
+        '<circle cx="8" cy="8" r="5.3" fill="none" stroke="' + spec.fg + '" stroke-width="1.2"/>' +
+        '<path d="M5.7 11.4l1.3-6.8h1.3l-.5 2.5h1.2c.7 0 1 .4.9 1.1l-.6 3.2H8l.5-2.7c.1-.3 0-.5-.4-.5H7.6l-.6 3.2z" fill="' + spec.fg + '"/>';
+    }
+    if (spec.kind === "fortinet") {
+      return bg +
+        '<rect x="3.5" y="4" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="6.8" y="4" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="10.1" y="4" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="3.5" y="7" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="10.1" y="7" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="3.5" y="10" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="6.8" y="10" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>' +
+        '<rect x="10.1" y="10" width="2.4" height="2" rx="0.3" fill="' + spec.fg + '"/>';
+    }
+    if (spec.kind === "juniper") {
+      return bg +
+        '<path d="M8 3.2v9.6M3.2 8h9.6M4.7 4.7l6.6 6.6M11.3 4.7l-6.6 6.6" stroke="' + spec.fg + '" stroke-width="1.45" stroke-linecap="round"/>';
+    }
+    if (spec.kind === "arista") {
+      return bg +
+        '<path d="M3.4 11.6L8 3.8l4.6 7.8h-2l-2.6-4.5-2.6 4.5z" fill="' + spec.fg + '"/>';
+    }
+    if (spec.kind === "dell") {
+      return bg +
+        '<circle cx="8" cy="8" r="5.2" fill="none" stroke="' + spec.fg + '" stroke-width="1.25"/>' +
+        '<path d="M5.4 6.2h2.2a1.8 1.8 0 0 1 0 3.6H5.4z" fill="none" stroke="' + spec.fg + '" stroke-width="1.3"/>';
     }
     const fs = (spec.text && spec.text.length > 1) ? "7.2" : "9.2";
     return bg +

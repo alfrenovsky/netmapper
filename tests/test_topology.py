@@ -1847,3 +1847,63 @@ def test_arp_only_router_does_not_create_false_unmanaged_segment() -> None:
     assert segments == ()
     pairs = {tuple(sorted((l.src_device_id, l.dst_device_id))) for l in links}
     assert ("SW-DIST-1", "SW-DIST-2") in pairs
+
+
+def test_non_snmp_arp_vendor_devices_recorded_as_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    import netmapper.topology as topo_mod
+    from netmapper.html_formatter import format_topology_html
+    from netmapper.map_formatters import format_topology_json
+
+    vendor_by_mac = {
+        "aa:11:11:00:00:01": "TP-Link",
+        "aa:11:11:00:00:02": "Cisco",
+        "aa:11:11:00:00:03": "Huawei",
+        "aa:11:11:00:00:04": "Ubiquiti",
+        "aa:11:11:00:00:05": "Dell",
+    }
+    monkeypatch.setattr(topo_mod, "lookup_mac_vendor", lambda mac: vendor_by_mac.get(mac))
+
+    devices_by_host: dict[str, dict[str, object]] = {
+        "10.0.0.1": {
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CORE"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex("00:00:00:00:00:01")
+                ),
+            },
+            "walks": {
+                OID_IF_NAME: [SnmpVarBind(f"{OID_IF_NAME}.1", "STRING", "ether1")],
+                OID_IF_OPER_STATUS: [SnmpVarBind(f"{OID_IF_OPER_STATUS}.1", "INTEGER", "1")],
+                OID_IP_NET_TO_MEDIA_PHYS: [
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.11", "Hex-STRING", _mac_to_hex("aa:11:11:00:00:01")),
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.12", "Hex-STRING", _mac_to_hex("aa:11:11:00:00:02")),
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.13", "Hex-STRING", _mac_to_hex("aa:11:11:00:00:03")),
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.14", "Hex-STRING", _mac_to_hex("aa:11:11:00:00:04")),
+                    SnmpVarBind(f"{OID_IP_NET_TO_MEDIA_PHYS}.1.10.0.0.15", "Hex-STRING", _mac_to_hex("aa:11:11:00:00:05")),
+                ],
+            },
+        }
+    }
+
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="public")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: MultiFakeSnmpClient(c, devices_by_host),
+    )
+
+    unreach_hosts = {u.host: u for u in topo.unreachable}
+    assert set(unreach_hosts) == {"10.0.0.11", "10.0.0.12", "10.0.0.13", "10.0.0.14"}
+    for host, u in unreach_hosts.items():
+        assert u.error == "No SNMP"
+        assert u.protocol == "arp"
+        assert u.seen_on_device_id == "CORE"
+        assert u.seen_on_port == "ether1"
+
+    html = format_topology_html(topo)
+    assert "__unreach_" in html
+    assert "#dc2626" in html
+    assert "No SNMP" in html
+    payload = format_topology_json(topo)
+    assert '"error": "No SNMP"' in payload

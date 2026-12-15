@@ -360,17 +360,41 @@ def test_web_check_http_port80(tmp_path: Path, monkeypatch) -> None:  # type: ig
         calls += 1
         if addr == ("10.0.0.10", 80):
             return FakeConn()
+        if addr == ("10.0.0.12", 443):
+            return FakeConn()
         raise OSError("connection refused")
 
     monkeypatch.setattr(socket, "create_connection", fake_create_connection)
     ok = client.get("/api/check-http?host=10.0.0.10")
     assert ok.status_code == 200
-    assert ok.get_json() == {"host": "10.0.0.10", "port": 80, "open": True}
-    # Cached
+    assert ok.get_json() == {
+        "host": "10.0.0.10",
+        "port": 80,
+        "open": True,
+        "http": True,
+        "https": False,
+    }
+    # Cached (both 80 and 443 were checked once)
     ok2 = client.get("/api/check-http?host=10.0.0.10")
     assert ok2.get_json()["open"] is True
-    assert calls == 1
+    assert calls == 2
+
+    https_only = client.get("/api/check-http?host=10.0.0.12")
+    assert https_only.status_code == 200
+    assert https_only.get_json() == {
+        "host": "10.0.0.12",
+        "port": 443,
+        "open": True,
+        "http": False,
+        "https": True,
+    }
 
     closed = client.get("/api/check-http?host=10.0.0.11")
     assert closed.status_code == 200
-    assert closed.get_json() == {"host": "10.0.0.11", "port": 80, "open": False}
+    assert closed.get_json() == {
+        "host": "10.0.0.11",
+        "port": 80,
+        "open": False,
+        "http": False,
+        "https": False,
+    }

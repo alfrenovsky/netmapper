@@ -460,7 +460,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     ap: ["#b45309", "#78350f"],
     device: ["#334155", "#0f172a"],
     unmanaged: ["#4b5563", "#1f2937"],
-    endpoint: ["#7c3aed", "#4c1d95"]
+    endpoint: ["#7c3aed", "#4c1d95"],
+    unreachable: ["#dc2626", "#991b1b"]
   };
 
   const nodesById = new Map();
@@ -644,14 +645,40 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       parent.children.push(pid);
     });
 
-    for (const u of data.unreachable || []) {
+    (data.unreachable || []).forEach((u, idx) => {
       if (u.mac && u.name && !macInfoByMac.has(u.mac)) {
-        macInfoByMac.set(u.mac, { hostname: u.name, vendor: null, model: null, nodeId: null });
+        macInfoByMac.set(u.mac, { hostname: u.name, vendor: u.vendor || u.platform || null, model: null, nodeId: null });
       }
       if (u.host && u.name && !ipToHostname.has(u.host)) {
         ipToHostname.set(u.host, { hostname: u.name, nodeId: null });
       }
-    }
+      const uid = "__unreach_" + idx;
+      const title = u.name || u.host || u.mac || "Unreachable";
+      const vendorLine = u.vendor || u.platform || "";
+      const statusLine = u.host ? (u.host + " · No SNMP") : "No SNMP";
+      const lines = [title];
+      if (vendorLine) lines.push(vendorLine);
+      lines.push(statusLine);
+      const parent = (u.seen_on_device_id && nodesById.has(u.seen_on_device_id))
+        ? nodesById.get(u.seen_on_device_id)
+        : null;
+      nodesById.set(uid, {
+        id: uid,
+        kind: "unreachable",
+        role: "unreachable",
+        depth: parent ? parent.depth + 1 : 0,
+        lines,
+        raw: u,
+        children: [],
+        parent: parent ? parent.id : null,
+        parentEdgeLabel: u.seen_on_port || "-"
+      });
+      if (parent) {
+        parent.children.push(uid);
+      } else {
+        rootIds.push(uid);
+      }
+    });
 
     const s = data.summary || {};
     statsEl.textContent =
@@ -731,7 +758,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           src: id,
           dst: cid,
           label: child.parentEdgeLabel,
-          kind: child.kind === "endpoint" ? "dashed" : "tree"
+          kind: (child.kind === "endpoint" || child.kind === "unreachable") ? "dashed" : "tree"
         });
         walk(cid);
       }
@@ -1060,6 +1087,28 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     inspectorEl.classList.remove("hidden");
   }
 
+  function requestHttpCheck(host) {
+    if (host && window.parent !== window && !http80Cache.has(host) && !http80Pending.has(host)) {
+      http80Pending.add(host);
+      window.parent.postMessage({ type: "netmapper-check-http", host }, "*");
+    }
+  }
+
+  function renderWebUiRow(host) {
+    const info = host ? http80Cache.get(host) : null;
+    if (!info || (!info.http && !info.https && !info.open)) return "";
+    const links = [];
+    if (info.https) {
+      const url = "https://" + escHtml(host) + "/";
+      links.push('<a class="meta-link" href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + ' &#8599;</a>');
+    }
+    if (info.http || (!info.https && info.open)) {
+      const url = "http://" + escHtml(host) + "/";
+      links.push('<a class="meta-link" href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + ' &#8599;</a>');
+    }
+    return '<div class="meta-key">Web UI</div><div class="meta-val">' + links.join(" ") + '</div>';
+  }
+
   function selectNode(id) {
     viewingUnreachable = false;
     selectedId = id;
@@ -1069,6 +1118,48 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     if (node.kind === "endpoint") {
       showPinnedInspector(node.raw);
+      return;
+    }
+    if (node.kind === "unreachable") {
+      const u = node.raw;
+      setInspectorTitle(u.name || u.host || u.mac || "Unreachable", "unreachable");
+      requestHttpCheck(u.host);
+      const webUiRow = renderWebUiRow(u.host);
+      const inIframe = window.parent !== window;
+      const retryBar = (inIframe && u.host)
+        ? '<div class="retry-bar"><span style="color:var(--muted);">No SNMP</span>' +
+          '<button type="button" class="retry-btn" id="btn-retry-single-unreach">Retry SNMP</button></div>'
+        : "";
+      inspectorBody.innerHTML =
+        retryBar +
+        '<div class="meta-grid">' +
+        '<div class="meta-key">Status</div><div class="meta-val">No SNMP</div>' +
+        '<div class="meta-key">Vendor</div><div class="meta-val">' + escHtml(u.vendor || u.platform || "-") + '</div>' +
+        '<div class="meta-key">IP</div><div class="meta-val">' + escHtml(u.host || "-") + '</div>' +
+        webUiRow +
+        '<div class="meta-key">MAC</div><div class="meta-val">' + escHtml(u.mac || "-") + '</div>' +
+        '<div class="meta-key">Protocol</div><div class="meta-val">' + escHtml(u.protocol || "-") + '</div>' +
+        '<div class="meta-key">Seen on</div><div class="meta-val">' + escHtml((u.seen_on_device_id || "-") + " : " + (u.seen_on_port || "-")) + '</div>' +
+        '<div class="meta-key">Reason</div><div class="meta-val">' + escHtml(u.error || "No SNMP") + '</div>' +
+        '</div>';
+      const retryBtn = document.getElementById("btn-retry-single-unreach");
+      if (retryBtn) {
+        retryBtn.addEventListener("click", () => {
+          retryBtn.disabled = true;
+          retryBtn.textContent = "Retrying...";
+          window.parent.postMessage({
+            type: "netmapper-retry-unreachable",
+            targets: [{
+              host: u.host,
+              name: u.name,
+              mac: u.mac,
+              seen_on_device_id: u.seen_on_device_id,
+              seen_on_port: u.seen_on_port
+            }]
+          }, "*");
+        });
+      }
+      inspectorEl.classList.remove("hidden");
       return;
     }
     if (node.kind === "unmanaged") {
@@ -1081,13 +1172,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     const dev = node.raw;
     setInspectorTitle(dev.device_id, dev.role || "device");
-    if (dev.mgmt_ip && window.parent !== window && !http80Cache.has(dev.mgmt_ip) && !http80Pending.has(dev.mgmt_ip)) {
-      http80Pending.add(dev.mgmt_ip);
-      window.parent.postMessage({ type: "netmapper-check-http", host: dev.mgmt_ip }, "*");
-    }
-    const webUiRow = (dev.mgmt_ip && http80Cache.get(dev.mgmt_ip) === true)
-      ? '<div class="meta-key">Web UI</div><div class="meta-val"><a class="meta-link" href="http://' + escHtml(dev.mgmt_ip) + '/" target="_blank" rel="noopener noreferrer">http://' + escHtml(dev.mgmt_ip) + '/ &#8599;</a></div>'
-      : "";
+    requestHttpCheck(dev.mgmt_ip);
+    const webUiRow = renderWebUiRow(dev.mgmt_ip);
     let htmlStr =
       '<div class="meta-grid">' +
       '<div class="meta-key">Role</div><div class="meta-val">' + escHtml(dev.role) + '</div>' +
@@ -1461,14 +1547,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const host = ev.data.host;
       if (host) {
         http80Pending.delete(host);
-        http80Cache.set(host, !!ev.data.open);
+        http80Cache.set(host, {
+          open: !!ev.data.open,
+          http: !!ev.data.http,
+          https: !!ev.data.https
+        });
+        const selRaw = (selectedId && nodesById.has(selectedId)) ? nodesById.get(selectedId).raw : null;
         if (
           ev.data.open &&
-          selectedId &&
-          nodesById.has(selectedId) &&
           !inspectorEl.classList.contains("hidden") &&
-          nodesById.get(selectedId).raw &&
-          nodesById.get(selectedId).raw.mgmt_ip === host
+          selRaw &&
+          (selRaw.mgmt_ip === host || selRaw.host === host)
         ) {
           selectNode(selectedId);
         }

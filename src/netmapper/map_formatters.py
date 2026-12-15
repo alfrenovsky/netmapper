@@ -478,6 +478,7 @@ def format_topology_json(
                 "host": u.host,
                 "name": u.name,
                 "mac": u.mac,
+                "vendor": lookup_mac_vendor(u.mac) if u.mac else None,
                 "platform": u.platform,
                 "protocol": u.protocol,
                 "seen_on_device_id": u.seen_on_device_id,

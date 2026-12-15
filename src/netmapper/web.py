@@ -1225,15 +1225,21 @@ loadFiles();
 
 window.addEventListener("message", async (ev) => {
   if (!ev.data) return;
-  if (ev.data.type === "netmapper-check-http") {
+    if (ev.data.type === "netmapper-check-http") {
     const host = (ev.data.host || "").trim();
     if (!host) return;
     fetch("/api/check-http?host=" + encodeURIComponent(host))
-      .then((r) => (r.ok ? r.json() : { host, open: false }))
+      .then((r) => (r.ok ? r.json() : { host, open: false, http: false, https: false }))
       .then((d) => {
         if (topoFrame.contentWindow) {
           topoFrame.contentWindow.postMessage(
-            { type: "netmapper-check-http-result", host, open: !!d.open },
+            {
+              type: "netmapper-check-http-result",
+              host,
+              open: !!d.open,
+              http: !!d.http,
+              https: !!d.https
+            },
             "*"
           );
         }
@@ -1241,7 +1247,7 @@ window.addEventListener("message", async (ev) => {
       .catch(() => {
         if (topoFrame.contentWindow) {
           topoFrame.contentWindow.postMessage(
-            { type: "netmapper-check-http-result", host, open: false },
+            { type: "netmapper-check-http-result", host, open: false, http: false, https: false },
             "*"
           );
         }
@@ -1342,7 +1348,7 @@ def create_app(
     rdns_lock = threading.Lock()
     rdns_cache: dict[str, str | None] = {}
     http_check_lock = threading.Lock()
-    http_check_cache: dict[str, bool] = {}
+    http_check_cache: dict[str, dict[str, bool]] = {}
 
     @app.get("/")
     def index() -> str:
@@ -1398,17 +1404,36 @@ def create_app(
         if not host or any(ch.isspace() for ch in host):
             return jsonify({"error": "Invalid host"}), 400
         with http_check_lock:
-            if host in http_check_cache:
-                return jsonify({"host": host, "port": 80, "open": http_check_cache[host]})
-        is_open = False
-        try:
-            with socket.create_connection((host, 80), timeout=1.0):
-                is_open = True
-        except OSError:
-            is_open = False
+            cached = http_check_cache.get(host)
+            if cached is not None:
+                return jsonify({
+                    "host": host,
+                    "port": 80 if cached["http"] else (443 if cached["https"] else 80),
+                    "open": cached["http"] or cached["https"],
+                    "http": cached["http"],
+                    "https": cached["https"],
+                })
+        http_open = False
+        https_open = False
+        for port in (80, 443):
+            try:
+                with socket.create_connection((host, port), timeout=1.0):
+                    if port == 80:
+                        http_open = True
+                    else:
+                        https_open = True
+            except OSError:
+                pass
+        result = {"http": http_open, "https": https_open}
         with http_check_lock:
-            http_check_cache[host] = is_open
-        return jsonify({"host": host, "port": 80, "open": is_open})
+            http_check_cache[host] = result
+        return jsonify({
+            "host": host,
+            "port": 80 if http_open else (443 if https_open else 80),
+            "open": http_open or https_open,
+            "http": http_open,
+            "https": https_open,
+        })
 
     @app.post("/api/scan/stop")
     def stop_scan() -> tuple[Response, int] | Response:

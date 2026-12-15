@@ -83,6 +83,7 @@ _DEFAULT_INFRA_ARP_VENDORS = (
     "edgecore",
     "meraki",
 )
+_UNREACHABLE_ARP_VENDORS = ("tplink", "cisco", "huawei", "ubiquiti")
 _SWOS_SYS_OBJECT_ID = ".1.3.6.1.4.1.14988.2"
 _LOCAL_IDENTITY_IF_TYPES = frozenset({6, 117, 135, 161, 209})
 _BRIDGE_SVI_IF_TYPES = frozenset({53, 135, 136, 209})
@@ -1756,6 +1757,7 @@ def crawl_topology(
                             )
 
             responders: list[tuple[str, SnmpConfig]] = []
+            non_snmp_arp_candidates: list[tuple[str, str, str, str]] = []
             if arp_candidates:
                 _debug_log(
                     debug,
@@ -1776,11 +1778,15 @@ def crawl_topology(
                         for item in arp_candidates
                     }
                     for fut in as_completed(probe_futures):
-                        ip, _, _, _ = probe_futures[fut]
+                        ip, mac, dev_id, port_name = probe_futures[fut]
                         visited_hosts.add(ip)
                         working_cfg = fut.result()
                         if working_cfg is not None:
                             responders.append((ip, working_cfg))
+                        elif _is_infra_vendor_mac(mac, _UNREACHABLE_ARP_VENDORS):
+                            non_snmp_arp_candidates.append(
+                                (ip, mac, dev_id, port_name)
+                            )
 
             if responders and (max_devices is None or len(crawled) < max_devices):
                 selected_responders = (
@@ -1812,6 +1818,26 @@ def crawl_topology(
                             _maybe_emit_snapshot()
                 if frontier:
                     depth += 1
+                _maybe_emit_snapshot(force=True)
+            if non_snmp_arp_candidates:
+                for ip, mac, dev_id, port_name in non_snmp_arp_candidates:
+                    if mac in known_macs or ip in ip_to_idx:
+                        continue
+                    if any(
+                        u.host == ip or (mac and u.mac == mac)
+                        for u in unreachable_by_key.values()
+                    ):
+                        continue
+                    unreachable_by_key[(ip, mac)] = UnreachableNeighbor(
+                        host=ip,
+                        name=None,
+                        mac=mac,
+                        platform=lookup_mac_vendor(mac),
+                        protocol="arp",
+                        seen_on_device_id=dev_id,
+                        seen_on_port=port_name,
+                        error="No SNMP",
+                    )
                 _maybe_emit_snapshot(force=True)
 
     return _build_topology_map(include_pinned=True)

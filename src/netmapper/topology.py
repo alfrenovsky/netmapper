@@ -844,7 +844,7 @@ def infer_topology_links(
                 for ep in comp
                 if not (
                     dev_by_id[ep[0]].role == "router"
-                    and port_source_rank.get(ep) == "arp"
+                    and port_source_rank.get(ep) != "fdb"
                 )
             ]
             if len(non_router_arp) == 2:

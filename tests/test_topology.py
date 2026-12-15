@@ -1839,7 +1839,9 @@ def test_arp_only_router_does_not_create_false_unmanaged_segment() -> None:
             ),
             sources_used=("arp",),
         ),
-        neighbors=(),
+        neighbors=(
+            NeighborEntry("mndp", "ether1", 1, "SW-DIST-1", None, cumulus_mac, "10.0.2.10", None),
+        ),
         depth=1,
     )
 

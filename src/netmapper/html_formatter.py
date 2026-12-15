@@ -785,7 +785,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const raw = String(vendor || "").trim();
     if (!raw || raw === "-") return null;
     const v = raw.toLowerCase();
-    if (v.includes("mikrotik")) return { bg: "#b91c1c", fg: "#ffffff", kind: "mikrotik" };
+    if (v.includes("mikrotik")) return { bg: "#ffffff", fg: "#d9232e", kind: "mikrotik" };
     if (v.includes("ubiquiti") || v.includes("unifi")) return { bg: "#006fff", fg: "#ffffff", kind: "ubnt" };
     if (v.includes("tp-link") || v.includes("tplink")) return { bg: "#00b4c5", fg: "#ffffff", kind: "tplink" };
     if (v.includes("cisco")) return { bg: "#049fd9", fg: "#ffffff", kind: "cisco" };
@@ -808,7 +808,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const bg = '<rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill="' + spec.bg + '" stroke="rgba(255,255,255,0.55)" stroke-width="1"/>';
     if (spec.kind === "mikrotik") {
       return bg +
-        '<path d="M2.6 11.4V5.2l3.4 3.4 2-2.2 2 2.2 3.4-3.4v6.2h-1.8V8.1l-1.6 1.7-2-2-2 2-1.6-1.7v3.3z" fill="' + spec.fg + '"/>';
+        '<polygon points="8,1.7 13.5,4.85 13.5,11.15 8,14.3 2.5,11.15 2.5,4.85" fill="none" stroke="' + spec.fg + '" stroke-width="1.35" stroke-linejoin="round"/>' +
+        '<path d="M4.3 7.6v2.7" stroke="' + spec.fg + '" stroke-width="1.45" stroke-linecap="round"/>' +
+        '<path d="M4.3 5.9L8 8l3.7-2.1M8 4.1l3.7 1.8v4.4M8 8v4.1" fill="none" stroke="' + spec.fg + '" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>';
     }
     if (spec.kind === "cisco") {
       return bg +

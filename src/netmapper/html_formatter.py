@@ -299,13 +299,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   .snmp-public-badge {
     display: inline-block;
-    background: #ea580c;
+    background: #c026d3;
     color: #fff;
     font-weight: 700;
     font-size: 11px;
     padding: 2px 7px;
     border-radius: 5px;
-    border: 1px solid #fb923c;
+    border: 1px solid #e879f9;
   }
   .inspector-body {
     flex: 1;
@@ -479,7 +479,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     unmanaged: ["#4b5563", "#1f2937"],
     endpoint: ["#7c3aed", "#4c1d95"],
     unreachable: ["#dc2626", "#991b1b"],
-    public_fallback: ["#ea580c", "#9a3412"]
+    public_fallback: ["#c026d3", "#86198f"]
   };
 
   const nodesById = new Map();

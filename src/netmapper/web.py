@@ -1279,7 +1279,10 @@ window.addEventListener("message", async (ev) => {
   }
   const targets = ev.data.targets || [];
   if (!targets.length) return;
-  scanMsg.textContent = "Retrying " + targets.length + " unreachable target(s)...";
+  const isSingleRefresh = targets.length === 1 && !!targets[0].device_id;
+  scanMsg.textContent = isSingleRefresh
+    ? "Refreshing SNMP for " + targets[0].device_id + "..."
+    : "Retrying " + targets.length + " unreachable target(s)...";
   try {
     const res = await fetch("/api/unreachable/retry", {
       method: "POST",
@@ -1291,9 +1294,15 @@ window.addEventListener("message", async (ev) => {
       scanMsg.textContent = data.error || "Retry failed.";
     } else {
       const okCount = (data.results || []).filter((r) => r.ok).length;
-      scanMsg.textContent = okCount
-        ? "Recovered " + okCount + " of " + targets.length + " target(s)."
-        : "Still unreachable (" + targets.length + ").";
+      if (isSingleRefresh) {
+        scanMsg.textContent = okCount
+          ? "Refreshed " + targets[0].device_id + "."
+          : "SNMP refresh failed for " + targets[0].device_id + ".";
+      } else {
+        scanMsg.textContent = okCount
+          ? "Recovered " + okCount + " of " + targets.length + " target(s)."
+          : "Still unreachable (" + targets.length + ").";
+      }
       if (data.topology) {
         previousTopoJson = data.topology;
         if (topoFrame.contentWindow) {
@@ -1498,6 +1507,7 @@ def create_app(
                 continue
             seen_dev = _sanitize_env_value(item.get("seen_on_device_id"))
             seen_port = _sanitize_env_value(item.get("seen_on_port")) or "-"
+            req_dev_id = _sanitize_env_value(item.get("device_id"))
             try:
                 single_topo = crawler(
                     base_cfg.with_overrides(host=host),
@@ -1519,19 +1529,23 @@ def create_app(
                     format_topology_json(single_topo, show_community=True)
                 )
                 new_dev = single_json["devices"][0]
-                if seen_dev and seen_dev in dev_by_id:
-                    new_dev["depth"] = int(dev_by_id[seen_dev].get("depth", 0)) + 1
                 existing_idx = next(
                     (
                         i
                         for i, d in enumerate(devices_list)
-                        if d["device_id"] == new_dev["device_id"]
+                        if (req_dev_id and d["device_id"] == req_dev_id)
+                        or d["device_id"] == new_dev["device_id"]
+                        or d.get("mgmt_ip") == host
                     ),
                     None,
                 )
                 if existing_idx is not None:
+                    new_dev["device_id"] = devices_list[existing_idx]["device_id"]
+                    new_dev["depth"] = devices_list[existing_idx].get("depth", 0)
                     devices_list[existing_idx] = new_dev
                 else:
+                    if seen_dev and seen_dev in dev_by_id:
+                        new_dev["depth"] = int(dev_by_id[seen_dev].get("depth", 0)) + 1
                     devices_list.append(new_dev)
                 dev_by_id[new_dev["device_id"]] = new_dev
 

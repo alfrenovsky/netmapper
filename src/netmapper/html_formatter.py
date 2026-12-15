@@ -1319,7 +1319,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const snmpRow = dev.snmp_public_fallback
       ? '<div class="meta-key">SNMP</div><div class="meta-val"><span class="snmp-public-badge">SNMP: public</span></div>'
       : "";
+    const inIframe = window.parent !== window;
+    const refreshBar = (inIframe && dev.mgmt_ip)
+      ? '<div class="retry-bar"><span style="color:var(--muted);">' + escHtml(dev.mgmt_ip) + '</span>' +
+        '<button type="button" class="retry-btn" id="btn-refresh-device-snmp">Refresh SNMP</button></div>'
+      : "";
     let htmlStr =
+      refreshBar +
       '<div class="meta-grid">' +
       '<div class="meta-key">Role</div><div class="meta-val">' + escHtml(dev.role) + '</div>' +
       snmpRow +
@@ -1354,6 +1360,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         '</div>';
     }
     inspectorBody.innerHTML = htmlStr;
+    const refreshBtn = document.getElementById("btn-refresh-device-snmp");
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", () => {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = "Refreshing...";
+        window.parent.postMessage({
+          type: "netmapper-retry-unreachable",
+          targets: [{
+            host: dev.mgmt_ip,
+            device_id: dev.device_id,
+            name: dev.device_id
+          }]
+        }, "*");
+      });
+    }
     inspectorBody.querySelectorAll(".port-summary").forEach((el) => {
       el.addEventListener("click", () => el.parentElement.classList.toggle("open"));
     });
@@ -1722,6 +1743,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     if (ev.data.type === "netmapper-retry-result") {
       if (viewingUnreachable && !inspectorEl.classList.contains("hidden")) {
         renderUnreachableInspector();
+      } else if (selectedId && nodesById.has(selectedId) && !inspectorEl.classList.contains("hidden")) {
+        selectNode(selectedId);
       }
       return;
     }

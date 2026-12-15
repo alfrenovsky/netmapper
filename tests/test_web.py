@@ -306,6 +306,20 @@ def test_web_retry_unreachable_recovers_device(tmp_path: Path) -> None:
     assert topo["unreachable"] == []
     assert "SW-Edge" in (data_dir / "rtr.example.com_topology.html").read_text(encoding="utf-8")
 
+    # Refresh an existing device in place, preserving depth and device_id
+    res_refresh = client.post(
+        "/api/unreachable/retry",
+        json={
+            "file": "rtr.example.com_topology.html",
+            "targets": [{"host": "10.0.0.2", "device_id": "SW-Edge"}],
+        },
+    )
+    assert res_refresh.status_code == 200
+    refreshed_topo = res_refresh.get_json()["topology"]
+    assert len(refreshed_topo["devices"]) == 2
+    assert refreshed_topo["devices"][1]["device_id"] == "SW-Edge"
+    assert refreshed_topo["devices"][1]["depth"] == 1
+
 
 def test_web_rdns_lookup(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     import socket

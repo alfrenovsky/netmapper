@@ -431,6 +431,7 @@ def test_format_topology_html_self_contained_and_escaped() -> None:
     assert "vendor-inline-icon" in rendered
     assert "snmp-public-badge" in rendered
     assert "public_fallback" in rendered
+    assert "btn-refresh-device-snmp" in rendered
     assert 'e.label.split(" <-> ")' in rendered
     assert "mac-detail" in rendered
     assert "netmapper-check-http" in rendered

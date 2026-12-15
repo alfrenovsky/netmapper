@@ -606,6 +606,19 @@ _INDEX_HTML = """<!DOCTYPE html>
     height: auto;
     min-height: 70px;
   }
+  .pending-box {
+    flex: 0 0 auto;
+    margin-top: 8px;
+    max-height: 120px;
+    height: auto;
+  }
+  .pending-box[hidden] { display: none; }
+  .pending-head {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+    margin-bottom: 3px;
+  }
   .results-card {
     flex: 1 1 auto;
     min-height: 0;
@@ -753,6 +766,10 @@ _INDEX_HTML = """<!DOCTYPE html>
     <section class="card progress-card">
       <h2>Live Scan (<span id="dev-count">0</span> devices)</h2>
       <div id="log-box" class="log-box">Ready.</div>
+      <div id="pending-box" class="log-box pending-box" hidden>
+        <div class="pending-head">Pending (<span id="pending-count">0</span>)</div>
+        <div id="pending-list"></div>
+      </div>
     </section>
   </div>
 
@@ -771,6 +788,9 @@ const btnClearData = document.getElementById("btn-clear-data");
 const scanMsg = document.getElementById("scan-msg");
 const devCountEl = document.getElementById("dev-count");
 const logBox = document.getElementById("log-box");
+const pendingBox = document.getElementById("pending-box");
+const pendingList = document.getElementById("pending-list");
+const pendingCountEl = document.getElementById("pending-count");
 const topoFrame = document.getElementById("topo-frame");
 
 let activeSource = null;
@@ -829,19 +849,25 @@ function fillEntryEl(row, title, lines) {
   }
 }
 
-function insertBeforeScanning(row) {
-  const firstScanning = logBox.querySelector(".scanning-entry");
-  if (firstScanning) logBox.insertBefore(row, firstScanning);
-  else logBox.appendChild(row);
-}
-
 function appendEntry(title, lines) {
   const row = document.createElement("div");
   row.className = "log-entry";
   fillEntryEl(row, title, lines);
-  insertBeforeScanning(row);
+  logBox.appendChild(row);
   logBox.scrollTop = logBox.scrollHeight;
   return row;
+}
+
+function syncPendingBox() {
+  const count = pendingList.children.length;
+  pendingCountEl.textContent = String(count);
+  pendingBox.hidden = count === 0;
+  if (count > 0) pendingBox.scrollTop = pendingBox.scrollHeight;
+}
+
+function clearPending() {
+  pendingList.textContent = "";
+  syncPendingBox();
 }
 
 function addScanningName(rawLabel) {
@@ -850,11 +876,12 @@ function addScanningName(rawLabel) {
   const nameOnly = (hasParen ? rawLabel.slice(0, openIdx) : rawLabel).trim();
   const hostIp = (hasParen ? rawLabel.slice(openIdx + 2, -1) : rawLabel).trim();
   if (!nameOnly) return;
-  const existing = Array.from(logBox.querySelectorAll(".scanning-entry")).find(
+  const existing = Array.from(pendingList.children).find(
     (el) => el.dataset.scanIp === hostIp || el.dataset.scanName === nameOnly
   );
   if (existing) {
-    logBox.appendChild(existing);
+    pendingList.appendChild(existing);
+    syncPendingBox();
     return;
   }
   const row = document.createElement("div");
@@ -862,8 +889,8 @@ function addScanningName(rawLabel) {
   row.dataset.scanName = nameOnly;
   row.dataset.scanIp = hostIp;
   row.textContent = nameOnly;
-  logBox.appendChild(row);
-  logBox.scrollTop = logBox.scrollHeight;
+  pendingList.appendChild(row);
+  syncPendingBox();
 }
 
 function renderSavedDevicesList(topoJson, markStale) {
@@ -892,7 +919,7 @@ function renderSavedDevicesList(topoJson, markStale) {
 function addDeviceLine(dev) {
   devCount += 1;
   devCountEl.textContent = String(devCount);
-  logBox.querySelectorAll(".scanning-entry").forEach((el) => {
+  Array.from(pendingList.children).forEach((el) => {
     if (
       el.dataset.scanName === dev.device_id ||
       el.dataset.scanIp === dev.mgmt_ip ||
@@ -901,12 +928,13 @@ function addDeviceLine(dev) {
       el.remove();
     }
   });
+  syncPendingBox();
   const elapsed = ((Date.now() - scanStartMs) / 1000).toFixed(1) + "s";
   const parts = (dev.info || "").split(",").map((s) => s.trim()).filter(Boolean);
   const hwLine = parts.slice(0, 2).join(" · ");
   const countsLine = parts.slice(2).join(", ");
   const lines = [dev.mgmt_ip + " · " + elapsed, hwLine, countsLine];
-  const existing = Array.from(logBox.querySelectorAll(".log-entry:not(.scanning-entry)")).find(
+  const existing = Array.from(logBox.querySelectorAll(".log-entry")).find(
     (el) => el.dataset.deviceId === dev.device_id
   );
   if (existing) {
@@ -1070,6 +1098,7 @@ btnClearData.addEventListener("click", async () => {
   devCount = 0;
   devCountEl.textContent = "0";
   logBox.textContent = "Ready.";
+  clearPending();
   setStatus("", "idle");
   scanMsg.textContent = "Deleted " + data.deleted + " item(s).";
   loadFiles();
@@ -1103,7 +1132,7 @@ function connectStream(jobId) {
     const d = JSON.parse(ev.data);
     activeSource.close();
     activeSource = null;
-    logBox.querySelectorAll(".scanning-entry").forEach((el) => el.remove());
+    clearPending();
     logBox.querySelectorAll(".log-entry.stale").forEach((el) => el.classList.remove("stale"));
     if (d.status === "done") {
       setStatus("done", "done");
@@ -1161,6 +1190,7 @@ btnScan.addEventListener("click", async () => {
   devCountEl.textContent = "0";
   scanStartMs = Date.now();
   logBox.textContent = "";
+  clearPending();
   btnScan.disabled = true;
   setStatus("running", "scanning...");
   if (!topoFrame.hidden && frameLoaded && previousTopoJson && topoFrame.contentWindow) {

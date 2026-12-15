@@ -424,6 +424,11 @@ def format_topology_json(
                     if show_community
                     else {}
                 ),
+                **(
+                    {"snmp_public_fallback": True}
+                    if dev.snmp_public_fallback
+                    else {}
+                ),
                 "depth": dev.depth,
                 "sys_name": dev.discovery.device.sys_name,
                 "sys_descr": dev.discovery.device.sys_descr,

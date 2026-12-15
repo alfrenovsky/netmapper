@@ -1909,3 +1909,70 @@ def test_non_snmp_arp_vendor_devices_recorded_as_unreachable(monkeypatch: pytest
     assert "No SNMP" in html
     payload = format_topology_json(topo)
     assert '"error": "No SNMP"' in payload
+
+
+def test_crawl_auto_falls_back_to_public_and_marks_flag() -> None:
+    from netmapper.map_formatters import format_topology_json
+
+    devices_by_host: dict[str, dict[str, object]] = {
+        "10.0.0.1": {
+            "community": "secret",
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "CORE"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "RouterOS CCR"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.1"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex("00:00:00:00:00:01")
+                ),
+            },
+            "walks": {
+                OID_MTXR_NEIGHBOR_IP: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IP}.1", "IpAddress", "10.0.0.2")
+                ],
+                OID_MTXR_NEIGHBOR_MAC: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_MAC}.1", "Hex-STRING", _mac_to_hex("00:00:00:00:00:02"))
+                ],
+                OID_MTXR_NEIGHBOR_IDENTITY: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IDENTITY}.1", "STRING", "SW-PUB")
+                ],
+                OID_MTXR_NEIGHBOR_IFINDEX: [
+                    SnmpVarBind(f"{OID_MTXR_NEIGHBOR_IFINDEX}.1", "INTEGER", "1")
+                ],
+            },
+        },
+        "10.0.0.2": {
+            "community": "public",
+            "scalars": {
+                OID_SYS_NAME: SnmpVarBind(OID_SYS_NAME, "STRING", "SW-PUB"),
+                OID_SYS_DESCR: SnmpVarBind(OID_SYS_DESCR, "STRING", "CSS326 SwOS"),
+                OID_SYS_OBJECT_ID: SnmpVarBind(OID_SYS_OBJECT_ID, "OID", ".1.3.6.1.4.1.14988.2"),
+                OID_DOT1D_BASE_BRIDGE_ADDRESS: SnmpVarBind(
+                    OID_DOT1D_BASE_BRIDGE_ADDRESS, "Hex-STRING", _mac_to_hex("00:00:00:00:00:02")
+                ),
+            },
+            "walks": {},
+        },
+    }
+
+    class PublicFallbackClient(MultiFakeSnmpClient):
+        def get(self, oids, *, hex_strings: bool = False):  # type: ignore[override]
+            if self.config.host == "10.0.0.2" and self.config.community != "public":
+                raise SnmpTimeoutError("Timed out")
+            return super().get(oids, hex_strings=hex_strings)
+
+        def walk(self, oid, *, hex_strings: bool = False):  # type: ignore[override]
+            if self.config.host == "10.0.0.2" and self.config.community != "public":
+                raise SnmpTimeoutError("Timed out")
+            return super().walk(oid, hex_strings=hex_strings)
+
+    cfg = SnmpConfig(host="10.0.0.1", version="2c", community="secret")
+    topo = crawl_topology(
+        cfg,
+        client_factory=lambda c: PublicFallbackClient(c, devices_by_host),
+    )
+
+    by_id = {d.device_id: d for d in topo.devices}
+    assert by_id["CORE"].snmp_public_fallback is False
+    assert by_id["SW-PUB"].snmp_public_fallback is True
+    assert by_id["SW-PUB"].snmp_community == "public"
+    assert '"snmp_public_fallback": true' in format_topology_json(topo)

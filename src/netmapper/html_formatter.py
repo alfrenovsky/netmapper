@@ -297,6 +297,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     margin-right: 5px;
     flex-shrink: 0;
   }
+  .snmp-public-badge {
+    display: inline-block;
+    background: #ea580c;
+    color: #fff;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid #fb923c;
+  }
   .inspector-body {
     flex: 1;
     overflow-y: auto;
@@ -468,7 +478,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     device: ["#334155", "#0f172a"],
     unmanaged: ["#4b5563", "#1f2937"],
     endpoint: ["#7c3aed", "#4c1d95"],
-    unreachable: ["#dc2626", "#991b1b"]
+    unreachable: ["#dc2626", "#991b1b"],
+    public_fallback: ["#ea580c", "#9a3412"]
   };
 
   const nodesById = new Map();
@@ -1028,7 +1039,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const node = nodesById.get(id);
       const p = pos.get(id);
       const { w, h } = nodeSize(node);
-      const [fill, stroke] = ROLE_COLORS[node.role] || ROLE_COLORS.device;
+      const [fill, stroke] = (node.kind === "device" && node.raw && node.raw.snmp_public_fallback)
+        ? ROLE_COLORS.public_fallback
+        : (ROLE_COLORS[node.role] || ROLE_COLORS.device);
 
       const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
       let cls = "node-group";
@@ -1303,9 +1316,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     setInspectorTitle(dev.device_id, dev.role || "device");
     requestHttpCheck(dev.mgmt_ip);
     const webUiRow = renderWebUiRow(dev.mgmt_ip);
+    const snmpRow = dev.snmp_public_fallback
+      ? '<div class="meta-key">SNMP</div><div class="meta-val"><span class="snmp-public-badge">SNMP: public</span></div>'
+      : "";
     let htmlStr =
       '<div class="meta-grid">' +
       '<div class="meta-key">Role</div><div class="meta-val">' + escHtml(dev.role) + '</div>' +
+      snmpRow +
       '<div class="meta-key">Vendor</div><div class="meta-val">' + vendorIconHtml(dev.vendor) + escHtml(dev.vendor || "-") + '</div>' +
       '<div class="meta-key">Model</div><div class="meta-val">' + escHtml(dev.model || "-") + '</div>' +
       '<div class="meta-key">IP</div><div class="meta-val">' + escHtml(dev.mgmt_ip) + '</div>' +

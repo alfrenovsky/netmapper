@@ -149,6 +149,7 @@ class CrawledDevice:
     vendor: str | None = None
     model: str | None = None
     snmp_community: str | None = None
+    snmp_public_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -486,11 +487,16 @@ def _candidate_configs(
 ) -> list[SnmpConfig]:
     """Return primary SnmpConfig followed by SNMPv2c fallback community configs."""
     primary = base_config.with_overrides(host=host, timeout=timeout, retries=retries)
-    if primary.version != "2c" or not primary.fallback_communities:
+    if primary.version != "2c":
+        return [primary]
+    extras = list(primary.fallback_communities)
+    if primary.community != "public" and "public" not in extras:
+        extras.append("public")
+    if not extras:
         return [primary]
     return [primary] + [
         primary.with_overrides(community=comm)
-        for comm in primary.fallback_communities
+        for comm in extras
     ]
 
 
@@ -1298,6 +1304,13 @@ def crawl_topology(
         visited_hosts.add(seed)
 
     def _merge_or_append(dev: CrawledDevice, is_seed_item: bool) -> CrawledDevice | None:
+        if (
+            base_config.version == "2c"
+            and base_config.community != "public"
+            and dev.snmp_community == "public"
+            and not dev.snmp_public_fallback
+        ):
+            dev = replace(dev, snmp_public_fallback=True)
         if not is_seed_item and _is_printer_device(
             dev.discovery.device.sys_descr, dev.discovery.device.sys_object_id
         ):
@@ -1602,7 +1615,10 @@ def crawl_topology(
                         if (
                             isinstance(exc, (SnmpTimeoutError, SnmpAuthError))
                             and base_config.version == "2c"
-                            and base_config.fallback_communities
+                            and (
+                                base_config.fallback_communities
+                                or base_config.community != "public"
+                            )
                         ):
                             working_cfg = _quick_snmp_probe(
                                 host,

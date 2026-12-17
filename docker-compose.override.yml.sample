@@ -2,4 +2,4 @@
 services:
   web:
     ports:
-      - "${NETMAPPER_WEB_PORT:-5000}:5000"
+      - "${NETMAPPER_WEB_PORT:-83}:5000"
